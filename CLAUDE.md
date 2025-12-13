@@ -78,8 +78,12 @@ pg-cluster/
 ├── ansible.cfg
 ├── requirements.yml
 ├── inventory/
-│   ├── hosts.yml             # Server inventory (etcd_cluster, postgres_cluster, haproxy_nodes, backup_servers)
+│   ├── hosts.yml             # Server inventory TEMPLATE (use local/ for actual IPs)
 │   └── group_vars -> ../group_vars  # Symlink for Ansible variable loading
+├── local/                    # Local overrides (git-ignored, for actual deployments)
+│   ├── inventory.yml         # Your actual server IPs
+│   ├── vars.yml              # Your variable overrides
+│   └── .env                  # Your credentials
 ├── group_vars/
 │   ├── all/
 │   │   ├── main.yml          # Global config (TLS, network, backup settings)
@@ -126,9 +130,12 @@ pg-cluster/
 
 | File | Purpose |
 |------|---------|
-| `.env.example` | Template for environment variables (copy to .env) |
+| `.env.example` | Template for environment variables (copy to local/.env) |
+| `local/inventory.yml` | Your actual server IPs (git-ignored) |
+| `local/vars.yml` | Your variable overrides (git-ignored) |
+| `local/.env` | Your credentials (git-ignored) |
+| `inventory/hosts.yml` | Template inventory with CHANGE_ME placeholders |
 | `group_vars/all/credentials.yml` | Maps env vars to Ansible vars |
-| `inventory/hosts.yml` | Define all cluster nodes with IPs |
 | `group_vars/all/main.yml` | Central configuration - TLS, subnets, cloud backup |
 | `group_vars/postgres_cluster.yml` | PostgreSQL tuning parameters |
 | `vars/users.yml.example` | Example user/database/privilege configuration |
@@ -146,17 +153,26 @@ pg-cluster/
 
 ## Common Tasks
 
-### Setup Credentials (Required First!)
+### Setup Local Configuration (Required First!)
 ```bash
-cp .env.example .env
-vim .env  # Fill in your passwords
-set -a; source .env; set +a
+# Set up local directory for your deployment
+cp local/inventory.yml.example local/inventory.yml
+cp local/vars.yml.example local/vars.yml
+cp .env.example local/.env
+
+# Edit with your actual values
+vim local/inventory.yml   # Your server IPs
+vim local/.env            # Your credentials
+
+# Load credentials
+set -a; source local/.env; set +a
 ./scripts/validate-env.sh
 ```
 
 ### Deploy Full Cluster
 ```bash
-ansible-playbook -i inventory/hosts.yml playbooks/site.yml
+set -a; source local/.env; set +a
+ansible-playbook -i local/inventory.yml playbooks/site.yml
 ```
 
 ### Check Cluster Status
@@ -167,40 +183,40 @@ patronictl -c /etc/patroni/patroni.yml list
 
 ### Planned Switchover
 ```bash
-ansible-playbook -i inventory/hosts.yml playbooks/switchover.yml -e target_node=pg2
+ansible-playbook -i local/inventory.yml playbooks/switchover.yml -e target_node=pg2
 ```
 
 ### User Management
 ```bash
 # Quick user with database
-ansible-playbook -i inventory/hosts.yml playbooks/create-user.yml \
+ansible-playbook -i local/inventory.yml playbooks/create-user.yml \
   -e "username=myapp" \
   -e "password=secretpass123" \
   -e "database=myapp_db"
 
 # Delete user
-ansible-playbook -i inventory/hosts.yml playbooks/delete-user.yml \
+ansible-playbook -i local/inventory.yml playbooks/delete-user.yml \
   -e "username=myapp" -e "database=myapp_db"
 
 # Complex setup with vars file
 cp vars/users.yml.example vars/users.yml
 vim vars/users.yml
-ansible-playbook -i inventory/hosts.yml playbooks/manage-users.yml -e @vars/users.yml
+ansible-playbook -i local/inventory.yml playbooks/manage-users.yml -e @vars/users.yml
 ```
 
 ### Backup Operations
 ```bash
 # Incremental backup
-ansible-playbook -i inventory/hosts.yml playbooks/backup.yml
+ansible-playbook -i local/inventory.yml playbooks/backup.yml
 
 # Full backup
-ansible-playbook -i inventory/hosts.yml playbooks/backup.yml -e backup_type=full
+ansible-playbook -i local/inventory.yml playbooks/backup.yml -e backup_type=full
 
 # Verify backup
-ansible-playbook -i inventory/hosts.yml playbooks/verify-backup.yml
+ansible-playbook -i local/inventory.yml playbooks/verify-backup.yml
 
 # Check backup status
-ansible backup_servers -m shell -a 'sudo -u postgres pgbackrest --stanza=postgres_ha_cluster info'
+ansible -i local/inventory.yml backup_servers -m shell -a 'sudo -u postgres pgbackrest --stanza=postgres_ha_cluster info'
 ```
 
 ### etcd Health
@@ -213,11 +229,11 @@ etcdctl endpoint status --cluster -w table
 
 ### PMM Monitoring
 ```bash
-# Deploy PMM (set pmm_enabled: true in group_vars/all/main.yml first)
-ansible-playbook -i inventory/hosts.yml playbooks/deploy-monitoring.yml
+# Deploy PMM (set pmm_enabled: true in local/vars.yml first)
+ansible-playbook -i local/inventory.yml playbooks/deploy-monitoring.yml -e @local/vars.yml
 
 # Or deploy with full cluster
-ansible-playbook -i inventory/hosts.yml playbooks/site.yml
+ansible-playbook -i local/inventory.yml playbooks/site.yml -e @local/vars.yml
 
 # Check PMM client status on any node
 pmm-admin status
@@ -363,13 +379,14 @@ psql -c "SELECT * FROM pg_stat_archiver;"
 openssl x509 -in /etc/etcd/ssl/<hostname>.crt -noout -dates
 
 # Regenerate
-ansible-playbook -i inventory/hosts.yml playbooks/site.yml --tags etcd
+ansible-playbook -i local/inventory.yml playbooks/site.yml --tags etcd
 ```
 
 See `docs/TROUBLESHOOTING.md` for comprehensive diagnosis and resolution procedures.
 
 ## Development Notes
 
+- **Repository**: https://github.com/abuango/percona-pg-cluster-ansible
 - OS Support: Debian/Ubuntu (primary), RHEL/Rocky (secondary)
 - PostgreSQL Version: 18 (Percona Distribution)
 - Ansible Version: 2.9+
@@ -377,3 +394,4 @@ See `docs/TROUBLESHOOTING.md` for comprehensive diagnosis and resolution procedu
 - etcd timing: 250ms heartbeat, 2500ms election (10:1 ratio)
 - pgBackRest uses SSH protocol by default (set `pgbackrest_protocol: tls` for TLS mode)
 - HAProxy role includes `meta: flush_handlers` to ensure service restarts before health checks
+- Use `local/` directory for deployment-specific configs (git-ignored)
