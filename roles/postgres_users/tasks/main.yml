@@ -9,15 +9,15 @@
   delegate_to: "{{ pg_host }}"
   run_once: true
 
-- name: Include database management tasks
-  include_tasks: databases.yml
-  when: pg_databases | length > 0
-  tags: [databases]
-
 - name: Include user management tasks
   include_tasks: users.yml
   when: pg_users | length > 0
   tags: [users]
+
+- name: Include database management tasks
+  include_tasks: databases.yml
+  when: pg_databases | length > 0
+  tags: [databases]
 
 - name: Include privilege management tasks
   include_tasks: privileges.yml
