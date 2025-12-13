@@ -326,7 +326,7 @@ ansible-galaxy collection install -r requirements.yml
 
 ### 2. Configure Inventory
 
-Edit `inventory/hosts.yml` with your server IPs:
+Edit `local/inventory.yml` (or `inventory/hosts.yml`) with your server IPs:
 
 ```yaml
 all:
@@ -334,51 +334,62 @@ all:
     etcd_cluster:
       hosts:
         etcd1:
-          ansible_host: 10.0.1.1
-          private_ip: 10.0.1.1
+          ansible_host: 203.0.113.10   # Public IP (SSH access)
+          private_ip: 10.0.1.10        # Private IP (cluster communication)
           etcd_name: etcd1
         etcd2:
-          ansible_host: 10.0.1.2
-          private_ip: 10.0.1.2
+          ansible_host: 203.0.113.11
+          private_ip: 10.0.1.11
           etcd_name: etcd2
         etcd3:
-          ansible_host: 10.0.1.3
-          private_ip: 10.0.1.3
+          ansible_host: 203.0.113.12
+          private_ip: 10.0.1.12
           etcd_name: etcd3
 
     postgres_cluster:
       hosts:
         pg1:
-          ansible_host: 10.0.2.1
-          private_ip: 10.0.2.1
+          ansible_host: 203.0.113.20
+          private_ip: 10.0.1.20
           patroni_name: pg1
         pg2:
-          ansible_host: 10.0.2.2
-          private_ip: 10.0.2.2
+          ansible_host: 203.0.113.21
+          private_ip: 10.0.1.21
           patroni_name: pg2
         pg3:
-          ansible_host: 10.0.2.3
-          private_ip: 10.0.2.3
+          ansible_host: 203.0.113.22
+          private_ip: 10.0.1.22
           patroni_name: pg3
 
     haproxy_nodes:
       hosts:
         haproxy1:
-          ansible_host: 10.0.3.1
-          private_ip: 10.0.3.1
+          ansible_host: 203.0.113.30
+          private_ip: 10.0.1.30
           keepalived_priority: 110
           keepalived_state: MASTER
         haproxy2:
-          ansible_host: 10.0.3.2
-          private_ip: 10.0.3.2
+          ansible_host: 203.0.113.31
+          private_ip: 10.0.1.31
           keepalived_priority: 105
           keepalived_state: BACKUP
 
     backup_servers:
       hosts:
         backup1:
-          ansible_host: 10.0.4.1
-          private_ip: 10.0.4.1
+          ansible_host: 203.0.113.40
+          private_ip: 10.0.1.40
+
+    # Optional: PMM monitoring server
+    monitoring_servers:
+      hosts:
+        monitoring1:
+          ansible_host: 203.0.113.50
+          private_ip: 10.0.1.50
+
+  vars:
+    ansible_user: root
+    ansible_python_interpreter: /usr/bin/python3
 ```
 
 ### 3. Configure Credentials
@@ -709,23 +720,23 @@ PMM (Percona Monitoring and Management) provides comprehensive monitoring for yo
 
 ### Enable Monitoring
 
-1. **Add monitoring server to inventory** (`inventory/hosts.yml`):
+1. **Add monitoring server to inventory** (`local/inventory.yml`):
 
 ```yaml
     monitoring_servers:
       hosts:
         monitoring1:
-          ansible_host: 10.0.5.1
-          private_ip: 10.0.5.1
+          ansible_host: 203.0.113.50   # Public IP (SSH access)
+          private_ip: 10.0.1.50        # Private IP (cluster communication)
 ```
 
-2. **Enable PMM** in `group_vars/all/main.yml`:
+2. **Enable PMM** in `group_vars/all/main.yml` or `local/vars.yml`:
 
 ```yaml
 pmm_enabled: true
 ```
 
-3. **Set PMM credentials** in `.env`:
+3. **Set PMM credentials** in `local/.env`:
 
 ```bash
 PMM_ADMIN_PASSWORD='your-secure-password'
@@ -735,7 +746,7 @@ PMM_POSTGRES_PASSWORD='your-pg-monitoring-password'
 4. **Deploy monitoring**:
 
 ```bash
-ansible-playbook -i inventory/hosts.yml playbooks/deploy-monitoring.yml
+ansible-playbook -i local/inventory.yml playbooks/deploy-monitoring.yml
 ```
 
 ### Access PMM
