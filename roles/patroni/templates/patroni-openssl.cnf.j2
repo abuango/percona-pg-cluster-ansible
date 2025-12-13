@@ -1,0 +1,22 @@
+[req]
+req_extensions = v3_req
+distinguished_name = req_distinguished_name
+prompt = no
+
+[req_distinguished_name]
+CN = {{ inventory_hostname }}
+O = {{ cluster_name }}
+
+[v3_req]
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth, clientAuth
+subjectAltName = @alt_names
+
+[alt_names]
+DNS.1 = {{ inventory_hostname }}
+DNS.2 = localhost
+IP.1 = {{ private_ip | default(ansible_host) }}
+IP.2 = 127.0.0.1
+{% if private_ip is defined and private_ip != ansible_host %}
+IP.3 = {{ ansible_host }}
+{% endif %}

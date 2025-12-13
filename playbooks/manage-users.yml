@@ -1,0 +1,55 @@
+---
+# PostgreSQL User and Database Management Playbook
+#
+# This playbook manages PostgreSQL users, databases, and privileges.
+# Run from the control node - it delegates tasks to the PostgreSQL leader.
+#
+# Usage Examples:
+# ---------------
+#
+# 1. Using a vars file:
+#    ansible-playbook -i inventory/hosts.yml playbooks/manage-users.yml -e @vars/app_users.yml
+#
+# 2. Create a single user:
+#    ansible-playbook -i inventory/hosts.yml playbooks/manage-users.yml \
+#      -e '{"pg_users": [{"name": "myuser", "password": "secret123"}]}'
+#
+# 3. Create user with database:
+#    ansible-playbook -i inventory/hosts.yml playbooks/manage-users.yml \
+#      -e '{"pg_users": [{"name": "app_user", "password": "secret"}], "pg_databases": [{"name": "app_db", "owner": "app_user"}]}'
+#
+# 4. Delete a user:
+#    ansible-playbook -i inventory/hosts.yml playbooks/manage-users.yml \
+#      -e '{"pg_users": [{"name": "olduser", "state": "absent"}]}'
+#
+# 5. Run only specific tags:
+#    ansible-playbook -i inventory/hosts.yml playbooks/manage-users.yml -e @vars/users.yml --tags users
+#    ansible-playbook -i inventory/hosts.yml playbooks/manage-users.yml -e @vars/users.yml --tags databases
+#    ansible-playbook -i inventory/hosts.yml playbooks/manage-users.yml -e @vars/users.yml --tags privileges
+
+- name: Manage PostgreSQL Users and Databases
+  hosts: postgres_cluster[0]
+  become: true
+  gather_facts: false
+
+  vars_files:
+    - ../group_vars/all/credentials.yml
+
+  pre_tasks:
+    - name: Verify we're running on the leader
+      shell: |
+        patronictl -c /etc/patroni/patroni.yml list -f json | jq -r '.[] | select(.Role == "Leader") | .Member'
+      register: leader_check
+      changed_when: false
+
+    - name: Set leader host
+      set_fact:
+        pg_host: "{{ leader_check.stdout | trim }}"
+
+    - name: Display target
+      debug:
+        msg: "Managing users on PostgreSQL leader: {{ pg_host }}"
+
+  roles:
+    - role: postgres_users
+      tags: [users, databases, privileges, memberships]

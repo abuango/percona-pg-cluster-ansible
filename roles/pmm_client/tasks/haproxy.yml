@@ -1,0 +1,42 @@
+---
+# HAProxy Monitoring Setup for PMM
+# =================================
+
+- name: Check if HAProxy service is already added to PMM
+  command: pmm-admin list
+  register: pmm_services
+  changed_when: false
+
+- name: Verify HAProxy Prometheus endpoint is accessible
+  uri:
+    url: "http://127.0.0.1:{{ haproxy_prometheus_port }}/metrics"
+    status_code: 200
+  register: haproxy_metrics_check
+  failed_when: false
+  when: haproxy_prometheus_enabled | default(false)
+
+- name: Add HAProxy service to PMM
+  command: >
+    pmm-admin add haproxy
+    --listen-port={{ haproxy_prometheus_port }}
+    {{ inventory_hostname }}-haproxy
+  register: pmm_haproxy_add
+  when:
+    - haproxy_prometheus_enabled | default(false)
+    - haproxy_metrics_check.status | default(0) == 200
+    - "inventory_hostname + '-haproxy' not in pmm_services.stdout"
+  failed_when:
+    - pmm_haproxy_add.rc != 0
+    - "'already exists' not in (pmm_haproxy_add.stderr | default(''))"
+
+- name: Display HAProxy monitoring status
+  debug:
+    msg: "HAProxy monitoring configured for {{ inventory_hostname }}"
+  when: pmm_haproxy_add.changed | default(false)
+
+- name: Warning if HAProxy Prometheus endpoint not available
+  debug:
+    msg: "WARNING: HAProxy Prometheus endpoint not available on port {{ haproxy_prometheus_port }}. Run HAProxy role first."
+  when:
+    - haproxy_prometheus_enabled | default(false)
+    - haproxy_metrics_check.status | default(0) != 200

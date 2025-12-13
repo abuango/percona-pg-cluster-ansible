@@ -1,0 +1,19 @@
+---
+# PMM Server Role Defaults
+# ========================
+# These can be overridden in group_vars/all/main.yml
+
+# Docker installation
+pmm_docker_install: true
+
+# Container settings
+pmm_container_restart_policy: "unless-stopped"
+
+# Data retention (days)
+pmm_data_retention: 30
+
+# Metrics resolution settings
+pmm_metrics_resolution: "1s"
+pmm_metrics_resolution_hr: "5s"
+pmm_metrics_resolution_mr: "10s"
+pmm_metrics_resolution_lr: "60s"

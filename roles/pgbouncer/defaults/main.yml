@@ -1,0 +1,8 @@
+---
+# PgBouncer defaults
+
+pgbouncer_config_dir: /etc/pgbouncer
+pgbouncer_log_dir: /var/log/pgbouncer
+pgbouncer_run_dir: /run/pgbouncer
+pgbouncer_user: postgres
+pgbouncer_group: postgres

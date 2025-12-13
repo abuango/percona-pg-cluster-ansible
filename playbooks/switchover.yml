@@ -1,0 +1,96 @@
+---
+# Perform Patroni switchover
+# Run with: ansible-playbook -i inventory/hosts.yml playbooks/switchover.yml -e target_node=pg2
+#
+# IMPORTANT: This performs a planned switchover (not failover)
+# - The current primary will be demoted gracefully
+# - The target node will be promoted to primary
+# - This should be used for maintenance windows, not emergencies
+
+- name: Perform Patroni switchover
+  hosts: postgres_cluster[0]
+  become: yes
+  become_user: postgres
+  vars:
+    target_node: ""  # Must be specified via -e target_node=nodeX
+
+  tasks:
+    - name: Validate target node is specified
+      assert:
+        that: target_node != ""
+        msg: "target_node must be specified with -e target_node=pg1 (or pg2, pg3, etc.)"
+
+    - name: Get current cluster status
+      command: patronictl -c /etc/patroni/patroni.yml list
+      register: pre_switchover_status
+      changed_when: false
+
+    - name: Display current cluster status
+      debug:
+        var: pre_switchover_status.stdout_lines
+
+    - name: Identify current leader
+      command: patronictl -c /etc/patroni/patroni.yml list -f json
+      register: cluster_json
+      changed_when: false
+
+    - name: Parse current leader
+      set_fact:
+        current_leader: "{{ (cluster_json.stdout | from_json | selectattr('Role', 'equalto', 'Leader') | first).Member }}"
+
+    - name: Display switchover plan
+      debug:
+        msg: |
+          Switchover Plan:
+          ================
+          Current Leader: {{ current_leader }}
+          Target Leader:  {{ target_node }}
+          Cluster:        {{ patroni_scope }}
+
+    - name: Abort if target is already the leader
+      fail:
+        msg: "{{ target_node }} is already the leader. No switchover needed."
+      when: current_leader == target_node
+
+    - name: Perform switchover to {{ target_node }}
+      command: >
+        patronictl -c /etc/patroni/patroni.yml switchover {{ patroni_scope }}
+        --candidate {{ target_node }}
+        --force
+      register: switchover_result
+
+    - name: Display switchover result
+      debug:
+        var: switchover_result.stdout_lines
+
+    - name: Wait for cluster to stabilize
+      pause:
+        seconds: 15
+        prompt: "Waiting for cluster to stabilize..."
+
+    - name: Get new cluster status
+      command: patronictl -c /etc/patroni/patroni.yml list
+      register: post_switchover_status
+      changed_when: false
+      retries: 5
+      delay: 5
+      until: post_switchover_status.rc == 0
+
+    - name: Display new cluster status
+      debug:
+        var: post_switchover_status.stdout_lines
+
+    - name: Verify switchover success
+      command: patronictl -c /etc/patroni/patroni.yml list -f json
+      register: post_cluster_json
+      changed_when: false
+
+    - name: Parse new leader
+      set_fact:
+        new_leader: "{{ (post_cluster_json.stdout | from_json | selectattr('Role', 'equalto', 'Leader') | first).Member }}"
+
+    - name: Confirm switchover completed
+      assert:
+        that: new_leader == target_node
+        fail_msg: "Switchover failed! Expected leader: {{ target_node }}, Actual leader: {{ new_leader }}"
+        success_msg: "Switchover successful! New leader: {{ new_leader }}"

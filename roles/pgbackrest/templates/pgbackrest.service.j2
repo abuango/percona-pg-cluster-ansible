@@ -1,0 +1,16 @@
+[Unit]
+Description=pgBackRest Server
+Documentation=https://pgbackrest.org
+After=network.target
+
+[Service]
+Type=simple
+User={{ pgbackrest_user }}
+Group={{ pgbackrest_group }}
+ExecStart=/usr/bin/pgbackrest server
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

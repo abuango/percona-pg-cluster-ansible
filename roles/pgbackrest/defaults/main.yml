@@ -1,0 +1,16 @@
+---
+# pgBackRest defaults
+
+pgbackrest_config_file: /etc/pgbackrest/pgbackrest.conf
+pgbackrest_log_path: /var/log/pgbackrest
+pgbackrest_user: postgres
+pgbackrest_group: postgres
+
+# Backup settings
+pgbackrest_process_max: 2
+pgbackrest_compress_type: lz4
+pgbackrest_compress_level: 6
+
+# TLS settings
+pgbackrest_tls_enabled: true
+pgbackrest_tls_cert_path: /etc/pgbackrest/certs

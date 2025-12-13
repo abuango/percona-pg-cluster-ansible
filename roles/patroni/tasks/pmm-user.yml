@@ -1,0 +1,96 @@
+---
+# PMM Monitoring User and Extension Setup
+# =======================================
+# This file is included when pmm_enabled: true
+# Run on the PostgreSQL leader node only
+
+- name: Wait for PostgreSQL to accept connections
+  wait_for:
+    port: "{{ postgresql_port }}"
+    host: "{{ private_ip | default(ansible_host) }}"
+    delay: 5
+    timeout: 60
+
+- name: Check if PMM user exists
+  become: yes
+  become_user: postgres
+  community.postgresql.postgresql_query:
+    db: postgres
+    query: "SELECT 1 FROM pg_roles WHERE rolname = '{{ pmm_postgres_user }}'"
+  register: pmm_user_check
+  ignore_errors: yes
+
+- name: Create or update PMM monitoring user
+  become: yes
+  become_user: postgres
+  community.postgresql.postgresql_user:
+    name: "{{ pmm_postgres_user }}"
+    password: "{{ pmm_postgres_password }}"
+    role_attr_flags: SUPERUSER
+    state: present
+  no_log: true
+
+- name: Install pg_stat_monitor extension package (Debian/Ubuntu)
+  apt:
+    name: "percona-pg-stat-monitor{{ postgresql_version }}"
+    state: present
+    update_cache: yes
+  when:
+    - ansible_os_family == "Debian"
+    - pmm_postgres_extension == "pg_stat_monitor"
+
+- name: Install pg_stat_monitor extension package (RHEL)
+  yum:
+    name: "percona-pg_stat_monitor{{ postgresql_version }}"
+    state: present
+  when:
+    - ansible_os_family == "RedHat"
+    - pmm_postgres_extension == "pg_stat_monitor"
+
+- name: Check if pg_stat_monitor extension exists
+  become: yes
+  become_user: postgres
+  community.postgresql.postgresql_query:
+    db: postgres
+    query: "SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_monitor'"
+  register: pg_stat_monitor_check
+  ignore_errors: yes
+  when: pmm_postgres_extension == "pg_stat_monitor"
+
+- name: Enable pg_stat_monitor extension
+  become: yes
+  become_user: postgres
+  community.postgresql.postgresql_ext:
+    name: pg_stat_monitor
+    db: postgres
+    state: present
+  when:
+    - pmm_postgres_extension == "pg_stat_monitor"
+    - pg_stat_monitor_check.rowcount | default(0) == 0
+
+- name: Check if pg_stat_statements extension exists
+  become: yes
+  become_user: postgres
+  community.postgresql.postgresql_query:
+    db: postgres
+    query: "SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements'"
+  register: pg_stat_statements_check
+  ignore_errors: yes
+  when: pmm_postgres_extension == "pg_stat_statements"
+
+- name: Enable pg_stat_statements extension (fallback)
+  become: yes
+  become_user: postgres
+  community.postgresql.postgresql_ext:
+    name: pg_stat_statements
+    db: postgres
+    state: present
+  when:
+    - pmm_postgres_extension == "pg_stat_statements"
+    - pg_stat_statements_check.rowcount | default(0) == 0
+
+- name: Display PMM user setup status
+  debug:
+    msg: |
+      PMM database user '{{ pmm_postgres_user }}' configured.
+      Extension '{{ pmm_postgres_extension }}' enabled.

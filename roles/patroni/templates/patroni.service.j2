@@ -1,0 +1,39 @@
+[Unit]
+Description=Patroni - PostgreSQL High Availability
+Documentation=https://patroni.readthedocs.io/
+After=network.target
+{% if etcd_tls_enabled | default(true) %}
+# Wait for etcd to be available (assuming etcd runs on separate nodes)
+Wants=network-online.target
+{% endif %}
+
+[Service]
+Type=simple
+User={{ patroni_user }}
+Group={{ patroni_group }}
+ExecStart=/usr/bin/patroni {{ patroni_config_dir }}/patroni.yml
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+TimeoutSec=30
+Restart=on-failure
+RestartSec=5
+
+# Resource limits - prevent runaway processes from affecting the system
+MemoryLimit={{ patroni_memory_limit | default('8G') }}
+MemoryHigh={{ patroni_memory_high | default('7G') }}
+LimitNOFILE=65536
+LimitNPROC=65536
+
+# Security hardening
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+NoNewPrivileges=true
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=patroni
+
+[Install]
+WantedBy=multi-user.target

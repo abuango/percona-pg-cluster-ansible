@@ -1,0 +1,316 @@
+# GitLab CI/CD Pipeline for Percona PostgreSQL HA Cluster
+# ========================================================
+#
+# Required CI/CD Variables (Settings > CI/CD > Variables):
+# --------------------------------------------------------
+# REQUIRED (mark as Masked + Protected):
+#   - PG_SUPERUSER_PASSWORD
+#   - PG_REPLICATION_PASSWORD
+#   - PATRONI_API_PASSWORD
+#   - HAPROXY_STATS_PASSWORD
+#   - KEEPALIVED_AUTH_PASS
+#   - ETCD_ROOT_PASSWORD
+#   - SSH_PRIVATE_KEY (base64 encoded)
+#
+# OPTIONAL (for cloud backups):
+#   - AWS_S3_BUCKET, AWS_S3_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+#   - GCS_BUCKET, GCS_KEY_FILE_CONTENT (base64 encoded)
+#   - AZURE_STORAGE_CONTAINER, AZURE_STORAGE_ACCOUNT, AZURE_STORAGE_KEY
+#
+# OPTIONAL (for deployment):
+#   - ANSIBLE_BECOME_PASSWORD (if sudo requires password)
+#   - SSH_KNOWN_HOSTS (base64 encoded, or use ANSIBLE_HOST_KEY_CHECKING=false)
+
+stages:
+  - validate
+  - test
+  - deploy-staging
+  - deploy-production
+  - operations
+
+variables:
+  ANSIBLE_FORCE_COLOR: "true"
+  ANSIBLE_HOST_KEY_CHECKING: "false"
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
+
+# Cache pip packages between jobs
+cache:
+  key: ${CI_COMMIT_REF_SLUG}
+  paths:
+    - .pip-cache/
+    - .ansible/
+
+# Base image with Ansible
+.ansible-base:
+  image: python:3.11-slim
+  before_script:
+    - apt-get update && apt-get install -y openssh-client git
+    - pip install ansible ansible-lint yamllint jmespath
+    - ansible-galaxy install -r requirements.yml
+    # Setup SSH key
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - echo "$SSH_PRIVATE_KEY" | base64 -d > ~/.ssh/id_rsa
+    - chmod 600 ~/.ssh/id_rsa
+    # Setup known hosts (optional)
+    - |
+      if [ -n "$SSH_KNOWN_HOSTS" ]; then
+        echo "$SSH_KNOWN_HOSTS" | base64 -d > ~/.ssh/known_hosts
+        chmod 644 ~/.ssh/known_hosts
+      fi
+    # Setup GCS key file if provided
+    - |
+      if [ -n "$GCS_KEY_FILE_CONTENT" ]; then
+        mkdir -p /etc/pgbackrest
+        echo "$GCS_KEY_FILE_CONTENT" | base64 -d > /etc/pgbackrest/gcs-key.json
+        export GCS_KEY_FILE=/etc/pgbackrest/gcs-key.json
+      fi
+
+# ============================================
+# VALIDATE STAGE
+# ============================================
+
+lint:yaml:
+  stage: validate
+  image: python:3.11-slim
+  before_script:
+    - pip install yamllint
+  script:
+    - yamllint -c .yamllint.yml . || true
+  allow_failure: true
+
+lint:ansible:
+  stage: validate
+  extends: .ansible-base
+  script:
+    - ansible-lint playbooks/*.yml roles/*/tasks/*.yml || true
+  allow_failure: true
+
+validate:syntax:
+  stage: validate
+  extends: .ansible-base
+  script:
+    - ansible-playbook -i inventory/hosts.yml playbooks/site.yml --syntax-check
+    - ansible-playbook -i inventory/hosts.yml playbooks/backup.yml --syntax-check
+    - ansible-playbook -i inventory/hosts.yml playbooks/switchover.yml --syntax-check
+    - ansible-playbook -i inventory/hosts.yml playbooks/cluster-status.yml --syntax-check
+
+validate:credentials:
+  stage: validate
+  image: alpine:latest
+  script:
+    - |
+      echo "Checking required credentials..."
+      MISSING=""
+      [ -z "$PG_SUPERUSER_PASSWORD" ] && MISSING="$MISSING PG_SUPERUSER_PASSWORD"
+      [ -z "$PG_REPLICATION_PASSWORD" ] && MISSING="$MISSING PG_REPLICATION_PASSWORD"
+      [ -z "$PATRONI_API_PASSWORD" ] && MISSING="$MISSING PATRONI_API_PASSWORD"
+      [ -z "$HAPROXY_STATS_PASSWORD" ] && MISSING="$MISSING HAPROXY_STATS_PASSWORD"
+      [ -z "$KEEPALIVED_AUTH_PASS" ] && MISSING="$MISSING KEEPALIVED_AUTH_PASS"
+      [ -z "$ETCD_ROOT_PASSWORD" ] && MISSING="$MISSING ETCD_ROOT_PASSWORD"
+      [ -z "$SSH_PRIVATE_KEY" ] && MISSING="$MISSING SSH_PRIVATE_KEY"
+
+      if [ -n "$MISSING" ]; then
+        echo "ERROR: Missing required CI/CD variables:$MISSING"
+        echo "Configure them in Settings > CI/CD > Variables"
+        exit 1
+      fi
+      echo "All required credentials present."
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "staging"
+
+# ============================================
+# TEST STAGE
+# ============================================
+
+test:inventory:
+  stage: test
+  extends: .ansible-base
+  script:
+    - ansible-inventory -i inventory/hosts.yml --list
+    - ansible-inventory -i inventory/hosts.yml --graph
+  artifacts:
+    paths:
+      - inventory-graph.txt
+    expire_in: 1 week
+
+test:connectivity:
+  stage: test
+  extends: .ansible-base
+  script:
+    - ansible -i inventory/hosts.yml all -m ping --limit 'etcd_cluster[0]'
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "staging"
+  allow_failure: true
+
+# ============================================
+# DEPLOY STAGING
+# ============================================
+
+deploy:staging:
+  stage: deploy-staging
+  extends: .ansible-base
+  environment:
+    name: staging
+    url: http://$STAGING_VIP:7000
+  script:
+    - |
+      ansible-playbook -i inventory/staging/hosts.yml playbooks/site.yml \
+        --extra-vars "cluster_name=postgres_staging_cluster" \
+        --diff
+  rules:
+    - if: $CI_COMMIT_BRANCH == "staging"
+      when: manual
+  allow_failure: false
+
+verify:staging:
+  stage: deploy-staging
+  extends: .ansible-base
+  needs: ["deploy:staging"]
+  script:
+    - ansible-playbook -i inventory/staging/hosts.yml playbooks/cluster-status.yml
+    - ansible-playbook -i inventory/staging/hosts.yml playbooks/verify-backup.yml
+  rules:
+    - if: $CI_COMMIT_BRANCH == "staging"
+  allow_failure: true
+
+# ============================================
+# DEPLOY PRODUCTION
+# ============================================
+
+deploy:production:etcd:
+  stage: deploy-production
+  extends: .ansible-base
+  environment:
+    name: production
+  script:
+    - |
+      ansible-playbook -i inventory/hosts.yml playbooks/site.yml \
+        --tags etcd \
+        --diff
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual
+  allow_failure: false
+
+deploy:production:postgres:
+  stage: deploy-production
+  extends: .ansible-base
+  needs: ["deploy:production:etcd"]
+  environment:
+    name: production
+  script:
+    - |
+      ansible-playbook -i inventory/hosts.yml playbooks/site.yml \
+        --tags patroni,pgbouncer,pgbackrest \
+        --diff
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual
+  allow_failure: false
+
+deploy:production:haproxy:
+  stage: deploy-production
+  extends: .ansible-base
+  needs: ["deploy:production:postgres"]
+  environment:
+    name: production
+  script:
+    - |
+      ansible-playbook -i inventory/hosts.yml playbooks/site.yml \
+        --tags haproxy,keepalived \
+        --diff
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual
+  allow_failure: false
+
+deploy:production:full:
+  stage: deploy-production
+  extends: .ansible-base
+  environment:
+    name: production
+    url: http://$VIRTUAL_IP:7000
+  script:
+    - |
+      ansible-playbook -i inventory/hosts.yml playbooks/site.yml \
+        --diff
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual
+  allow_failure: false
+
+# ============================================
+# OPERATIONS
+# ============================================
+
+ops:cluster-status:
+  stage: operations
+  extends: .ansible-base
+  script:
+    - ansible-playbook -i inventory/hosts.yml playbooks/cluster-status.yml
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual
+
+ops:backup:
+  stage: operations
+  extends: .ansible-base
+  script:
+    - ansible-playbook -i inventory/hosts.yml playbooks/backup.yml
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual
+
+ops:backup-full:
+  stage: operations
+  extends: .ansible-base
+  script:
+    - ansible-playbook -i inventory/hosts.yml playbooks/backup.yml -e backup_type=full
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual
+
+ops:verify-backup:
+  stage: operations
+  extends: .ansible-base
+  script:
+    - ansible-playbook -i inventory/hosts.yml playbooks/verify-backup.yml
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual
+
+ops:switchover:
+  stage: operations
+  extends: .ansible-base
+  script:
+    - |
+      if [ -z "$TARGET_NODE" ]; then
+        echo "ERROR: TARGET_NODE variable not set"
+        echo "Run with: TARGET_NODE=pg2"
+        exit 1
+      fi
+      ansible-playbook -i inventory/hosts.yml playbooks/switchover.yml \
+        -e target_node=$TARGET_NODE
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual
+
+ops:add-replica:
+  stage: operations
+  extends: .ansible-base
+  script:
+    - |
+      if [ -z "$NEW_NODE" ]; then
+        echo "ERROR: NEW_NODE variable not set"
+        echo "Run with: NEW_NODE=pg4"
+        exit 1
+      fi
+      ansible-playbook -i inventory/hosts.yml playbooks/deploy-postgres.yml \
+        --limit $NEW_NODE
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual

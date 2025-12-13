@@ -1,0 +1,59 @@
+---
+# PMM Client Installation
+# =======================
+
+# Enable PMM3 client repository (Percona) - for PMM Server 3.x
+- name: Enable PMM3 client repository
+  command: percona-release enable pmm3-client release
+  args:
+    creates: /etc/apt/sources.list.d/percona-pmm3-client-release.list
+  when: ansible_os_family == "Debian"
+  register: pmm_repo_enabled
+
+- name: Enable PMM3 client repository (RHEL)
+  command: percona-release enable pmm3-client release
+  args:
+    creates: /etc/yum.repos.d/percona-pmm3-client-release.repo
+  when: ansible_os_family == "RedHat"
+  register: pmm_repo_enabled_rhel
+
+# Update apt cache after enabling repo
+- name: Update apt cache after enabling PMM repo
+  apt:
+    update_cache: yes
+  when:
+    - ansible_os_family == "Debian"
+    - pmm_repo_enabled.changed | default(false)
+
+# Remove old PMM2 client if present
+- name: Remove PMM2 client if present (Debian/Ubuntu)
+  apt:
+    name: pmm2-client
+    state: absent
+  when: ansible_os_family == "Debian"
+  ignore_errors: yes
+
+# Debian/Ubuntu installation - PMM3 client
+- name: Install PMM Client 3 (Debian/Ubuntu)
+  apt:
+    name: pmm-client
+    state: present
+    update_cache: yes
+  when: ansible_os_family == "Debian"
+
+# RHEL installation - PMM3 client
+- name: Install PMM Client 3 (RHEL)
+  yum:
+    name: pmm-client
+    state: present
+  when: ansible_os_family == "RedHat"
+
+# Verify installation
+- name: Verify PMM Client installation
+  command: pmm-admin --version
+  register: pmm_version
+  changed_when: false
+
+- name: Display PMM Client version
+  debug:
+    msg: "PMM Client installed: {{ pmm_version.stdout_lines[0] | default('version unknown') }}"

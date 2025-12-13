@@ -1,0 +1,122 @@
+---
+# Deploy HAProxy and optionally keepalived load balancers
+# Run with: ansible-playbook -i inventory/hosts.yml playbooks/deploy-haproxy.yml
+#
+# For external load balancer mode (no keepalived):
+#   ansible-playbook -i inventory/hosts.yml playbooks/deploy-haproxy.yml -e use_keepalived=false
+
+- name: Apply common configuration
+  hosts: haproxy_nodes
+  become: yes
+  roles:
+    - common
+
+- name: Deploy HAProxy
+  hosts: haproxy_nodes
+  become: yes
+  roles:
+    - haproxy
+
+- name: Deploy keepalived (if enabled)
+  hosts: haproxy_nodes
+  become: yes
+  tasks:
+    - name: Include keepalived role
+      include_role:
+        name: keepalived
+      when: use_keepalived | default(true)
+
+- name: Validate HAProxy deployment
+  hosts: haproxy_nodes
+  become: yes
+  tasks:
+    - name: Check HAProxy service
+      command: systemctl is-active haproxy
+      register: haproxy_status
+      changed_when: false
+
+    - name: Check keepalived status (if enabled)
+      command: systemctl is-active keepalived
+      register: keepalived_status
+      changed_when: false
+      failed_when: false
+      when: use_keepalived | default(true)
+
+    - name: Check VIP assignment (if keepalived enabled)
+      command: ip addr show {{ virtual_ip_interface }}
+      register: vip_status
+      changed_when: false
+      when: use_keepalived | default(true)
+
+    - name: Test HAProxy health check endpoint
+      uri:
+        url: "http://{{ ansible_host }}:{{ haproxy_health_check_port }}{{ haproxy_health_check_path }}"
+        method: GET
+        status_code: 200
+      register: health_check
+      ignore_errors: yes
+
+    - name: Display HAProxy node status
+      debug:
+        msg: |
+          Host: {{ inventory_hostname }} ({{ ansible_host }})
+          HAProxy: {{ haproxy_status.stdout }}
+          {% if use_keepalived | default(true) %}
+          Keepalived: {{ keepalived_status.stdout | default('not installed') }}
+          Has VIP: {{ 'YES' if virtual_ip in (vip_status.stdout | default('')) else 'NO' }}
+          {% endif %}
+          Health check (port {{ haproxy_health_check_port }}): {{ 'OK' if health_check.status | default(0) == 200 else 'FAILED' }}
+
+- name: Display connection information
+  hosts: haproxy_nodes[0]
+  gather_facts: no
+  tasks:
+    - name: Show external LB configuration (when not using keepalived)
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════
+          External Load Balancer Configuration
+          ═══════════════════════════════════════════════════════════
+
+          Configure your external LB with the following settings:
+
+          Target Group 1 (Primary/Read-Write):
+            Port: {{ haproxy_primary_port }}
+            Targets:
+          {% for host in groups['haproxy_nodes'] %}
+              - {{ hostvars[host]['ansible_host'] }}:{{ haproxy_primary_port }}
+          {% endfor %}
+
+          Target Group 2 (Replicas/Read-Only):
+            Port: {{ haproxy_replica_port }}
+            Targets:
+          {% for host in groups['haproxy_nodes'] %}
+              - {{ hostvars[host]['ansible_host'] }}:{{ haproxy_replica_port }}
+          {% endfor %}
+
+          Health Check Configuration:
+            Protocol: HTTP
+            Port: {{ haproxy_health_check_port }}
+            Path: {{ haproxy_health_check_path }}
+            Healthy threshold: 2
+            Unhealthy threshold: 3
+            Interval: 10 seconds
+
+          ═══════════════════════════════════════════════════════════
+      when: not (use_keepalived | default(true))
+
+    - name: Show VIP info (when using keepalived)
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════
+          Keepalived VIP Configuration Complete
+          ═══════════════════════════════════════════════════════════
+
+          Virtual IP: {{ virtual_ip }}
+
+          Connect via:
+            Primary: psql -h {{ virtual_ip }} -p {{ haproxy_primary_port }} -U postgres
+            Replicas: psql -h {{ virtual_ip }} -p {{ haproxy_replica_port }} -U postgres
+
+          ═══════════════════════════════════════════════════════════
+      when: use_keepalived | default(true)

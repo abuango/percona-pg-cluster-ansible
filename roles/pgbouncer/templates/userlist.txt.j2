@@ -1,0 +1,9 @@
+;; PgBouncer userlist
+;; Format: "username" "password"
+;; Passwords should be SCRAM-SHA-256 hashed or MD5 hashed
+;; For SCRAM-SHA-256, use: SELECT concat('SCRAM-SHA-256$', ...) from pg_authid
+
+;; Service accounts - these use plaintext passwords (will be hashed by PgBouncer)
+;; In production, generate proper SCRAM-SHA-256 hashes from PostgreSQL
+"{{ postgresql_superuser }}" "{{ postgresql_superuser_password }}"
+"{{ postgresql_replication_user }}" "{{ postgresql_replication_password }}"

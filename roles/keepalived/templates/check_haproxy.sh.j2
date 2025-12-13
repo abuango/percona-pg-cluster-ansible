@@ -1,0 +1,44 @@
+#!/bin/bash
+# HAProxy health check script for keepalived
+# This script verifies HAProxy is running AND has at least one healthy backend
+
+set -e
+
+# Check if HAProxy process is running
+if ! pgrep -x haproxy > /dev/null 2>&1; then
+    echo "CRITICAL: HAProxy process not running"
+    exit 1
+fi
+
+# Check if HAProxy admin socket is accessible
+if [ ! -S {{ haproxy_socket }} ]; then
+    echo "CRITICAL: HAProxy admin socket not available"
+    exit 1
+fi
+
+# Check if HAProxy is listening on the primary port
+if ! ss -tlnp | grep -q ":{{ haproxy_primary_port }}"; then
+    echo "CRITICAL: HAProxy not listening on port {{ haproxy_primary_port }}"
+    exit 1
+fi
+
+# Check backend health via HAProxy stats socket
+# Get stats for postgres_primary backend and check for healthy servers
+BACKEND_STATS=$(echo "show stat" | socat stdio {{ haproxy_socket }} 2>/dev/null | grep "^postgres_primary,")
+
+if [ -z "$BACKEND_STATS" ]; then
+    echo "WARNING: Cannot get backend stats, assuming OK"
+    exit 0
+fi
+
+# Count active (UP) backends
+UP_COUNT=$(echo "$BACKEND_STATS" | grep -v "BACKEND" | grep -c ",UP," || true)
+
+if [ "$UP_COUNT" -eq 0 ]; then
+    echo "CRITICAL: No healthy backends in postgres_primary"
+    exit 1
+fi
+
+# All checks passed
+echo "OK: HAProxy running with $UP_COUNT healthy backend(s)"
+exit 0

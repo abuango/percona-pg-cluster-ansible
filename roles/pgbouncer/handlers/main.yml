@@ -1,0 +1,14 @@
+---
+- name: reload systemd
+  systemd:
+    daemon_reload: yes
+
+- name: restart pgbouncer
+  systemd:
+    name: pgbouncer
+    state: restarted
+
+- name: reload pgbouncer
+  systemd:
+    name: pgbouncer
+    state: reloaded

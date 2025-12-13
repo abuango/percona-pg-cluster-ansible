@@ -1,0 +1,131 @@
+---
+# Patroni TLS certificate generation
+
+- name: Check if Patroni CA certificate exists
+  stat:
+    path: "{{ patroni_tls_cert_path }}/ca.crt"
+  register: patroni_ca_cert
+  delegate_to: "{{ groups['postgres_cluster'][0] }}"
+  run_once: true
+
+- name: Generate Patroni CA private key
+  command: >
+    openssl genrsa -out {{ patroni_tls_cert_path }}/ca.key 4096
+  args:
+    creates: "{{ patroni_tls_cert_path }}/ca.key"
+  delegate_to: "{{ groups['postgres_cluster'][0] }}"
+  run_once: true
+  when: not patroni_ca_cert.stat.exists
+
+- name: Generate Patroni CA certificate
+  command: >
+    openssl req -x509 -new -nodes
+    -key {{ patroni_tls_cert_path }}/ca.key
+    -sha256 -days 3650
+    -out {{ patroni_tls_cert_path }}/ca.crt
+    -subj "/CN=patroni-ca/O={{ cluster_name }}"
+  args:
+    creates: "{{ patroni_tls_cert_path }}/ca.crt"
+  delegate_to: "{{ groups['postgres_cluster'][0] }}"
+  run_once: true
+  when: not patroni_ca_cert.stat.exists
+
+- name: Set Patroni CA key permissions
+  file:
+    path: "{{ patroni_tls_cert_path }}/ca.key"
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0600'
+  delegate_to: "{{ groups['postgres_cluster'][0] }}"
+  run_once: true
+
+- name: Fetch Patroni CA certificate
+  fetch:
+    src: "{{ patroni_tls_cert_path }}/ca.crt"
+    dest: "/tmp/patroni-ca.crt"
+    flat: yes
+  delegate_to: "{{ groups['postgres_cluster'][0] }}"
+  run_once: true
+
+- name: Fetch Patroni CA key
+  fetch:
+    src: "{{ patroni_tls_cert_path }}/ca.key"
+    dest: "/tmp/patroni-ca.key"
+    flat: yes
+  delegate_to: "{{ groups['postgres_cluster'][0] }}"
+  run_once: true
+
+- name: Copy Patroni CA certificate to all PostgreSQL nodes
+  copy:
+    src: "/tmp/patroni-ca.crt"
+    dest: "{{ patroni_tls_cert_path }}/ca.crt"
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0644'
+
+- name: Copy Patroni CA key to all PostgreSQL nodes
+  copy:
+    src: "/tmp/patroni-ca.key"
+    dest: "{{ patroni_tls_cert_path }}/ca.key"
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0600'
+
+- name: Create OpenSSL config for Patroni node certificate
+  template:
+    src: patroni-openssl.cnf.j2
+    dest: "{{ patroni_tls_cert_path }}/{{ inventory_hostname }}-openssl.cnf"
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0644'
+
+- name: Generate Patroni node private key
+  command: >
+    openssl genrsa -out {{ patroni_tls_cert_path }}/{{ inventory_hostname }}.key 2048
+  args:
+    creates: "{{ patroni_tls_cert_path }}/{{ inventory_hostname }}.key"
+
+- name: Generate Patroni node CSR
+  command: >
+    openssl req -new
+    -key {{ patroni_tls_cert_path }}/{{ inventory_hostname }}.key
+    -out {{ patroni_tls_cert_path }}/{{ inventory_hostname }}.csr
+    -config {{ patroni_tls_cert_path }}/{{ inventory_hostname }}-openssl.cnf
+  args:
+    creates: "{{ patroni_tls_cert_path }}/{{ inventory_hostname }}.csr"
+
+- name: Sign Patroni node certificate
+  command: >
+    openssl x509 -req
+    -in {{ patroni_tls_cert_path }}/{{ inventory_hostname }}.csr
+    -CA {{ patroni_tls_cert_path }}/ca.crt
+    -CAkey {{ patroni_tls_cert_path }}/ca.key
+    -CAcreateserial
+    -out {{ patroni_tls_cert_path }}/{{ inventory_hostname }}.crt
+    -days 365
+    -sha256
+    -extensions v3_req
+    -extfile {{ patroni_tls_cert_path }}/{{ inventory_hostname }}-openssl.cnf
+  args:
+    creates: "{{ patroni_tls_cert_path }}/{{ inventory_hostname }}.crt"
+
+- name: Set Patroni certificate permissions
+  file:
+    path: "{{ item }}"
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0600'
+  loop:
+    - "{{ patroni_tls_cert_path }}/{{ inventory_hostname }}.key"
+    - "{{ patroni_tls_cert_path }}/{{ inventory_hostname }}.crt"
+
+- name: Clean up local temp files
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/tmp/patroni-ca.crt"
+    - "/tmp/patroni-ca.key"
+  delegate_to: localhost
+  run_once: true
+  become: no

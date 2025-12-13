@@ -1,0 +1,32 @@
+---
+# Run pgBackRest backup
+# Run with: ansible-playbook -i inventory/hosts.yml playbooks/backup.yml
+# For full backup: ansible-playbook -i inventory/hosts.yml playbooks/backup.yml -e backup_type=full
+
+- name: Run pgBackRest backup
+  hosts: backup_servers[0]
+  become: yes
+  become_user: postgres
+  vars:
+    backup_type: incr  # Options: full, diff, incr
+
+  tasks:
+    - name: Run {{ backup_type }} backup
+      command: >
+        pgbackrest --stanza={{ pgbackrest_stanza }}
+        --type={{ backup_type }}
+        backup
+      register: backup_result
+
+    - name: Display backup result
+      debug:
+        var: backup_result.stdout_lines
+
+    - name: Get backup info
+      command: pgbackrest --stanza={{ pgbackrest_stanza }} info
+      register: backup_info
+      changed_when: false
+
+    - name: Display backup info
+      debug:
+        var: backup_info.stdout_lines

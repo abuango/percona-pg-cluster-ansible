@@ -1,0 +1,49 @@
+---
+# HAProxy installation and configuration
+
+- name: Install HAProxy (Debian/Ubuntu)
+  apt:
+    name: percona-haproxy
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Install HAProxy (RHEL)
+  yum:
+    name: percona-haproxy
+    state: present
+  when: ansible_os_family == "RedHat"
+
+- name: Create HAProxy socket directory
+  file:
+    path: /run/haproxy
+    state: directory
+    owner: "{{ haproxy_user }}"
+    group: "{{ haproxy_group }}"
+    mode: '0755'
+
+- name: Configure HAProxy
+  template:
+    src: haproxy.cfg.j2
+    dest: "{{ haproxy_config_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+    validate: '/usr/sbin/haproxy -c -f %s'
+  notify: restart haproxy
+
+- name: Enable and start HAProxy
+  systemd:
+    name: haproxy
+    state: started
+    enabled: yes
+
+# Flush handlers to ensure HAProxy restarts with new config before we check
+- name: Flush handlers to restart HAProxy if config changed
+  meta: flush_handlers
+
+- name: Wait for HAProxy to be ready
+  wait_for:
+    port: "{{ haproxy_primary_port }}"
+    host: "{{ private_ip | default(ansible_host) }}"
+    delay: 5
+    timeout: 60

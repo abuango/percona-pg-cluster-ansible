@@ -1,0 +1,139 @@
+---
+# etcd installation and configuration
+
+- name: Install etcd packages (Debian/Ubuntu)
+  apt:
+    name:
+      - etcd-server
+      - etcd-client
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Install etcd packages (RHEL)
+  yum:
+    name:
+      - etcd
+    state: present
+  when: ansible_os_family == "RedHat"
+
+- name: Stop default etcd service
+  systemd:
+    name: etcd
+    state: stopped
+    enabled: no
+  ignore_errors: yes
+
+- name: Create etcd group
+  group:
+    name: "{{ etcd_group }}"
+    state: present
+
+- name: Create etcd user
+  user:
+    name: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    shell: /sbin/nologin
+    home: "{{ etcd_data_dir }}"
+    createhome: no
+    system: yes
+    state: present
+
+- name: Create etcd config directory
+  file:
+    path: "{{ etcd_config_dir }}"
+    state: directory
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0755'
+
+- name: Create etcd data directory
+  file:
+    path: "{{ etcd_data_dir }}"
+    state: directory
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0700'
+
+- name: Create etcd TLS directory
+  file:
+    path: "{{ etcd_tls_cert_path }}"
+    state: directory
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0700'
+  when: etcd_tls_enabled | default(true)
+
+- name: Include TLS certificate tasks
+  include_tasks: tls.yml
+  when: etcd_tls_enabled | default(true)
+
+- name: Configure etcd
+  template:
+    src: etcd.conf.yaml.j2
+    dest: "{{ etcd_config_dir }}/etcd.conf.yaml"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0640'
+  notify: restart etcd
+
+- name: Create etcd systemd service
+  template:
+    src: etcd.service.j2
+    dest: /etc/systemd/system/etcd.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - reload systemd
+    - restart etcd
+
+- name: Enable and start etcd service
+  systemd:
+    name: etcd
+    state: started
+    enabled: yes
+    daemon_reload: yes
+
+- name: Wait for etcd to be ready
+  wait_for:
+    port: "{{ etcd_client_port }}"
+    host: "{{ private_ip | default(ansible_host) }}"
+    delay: 5
+    timeout: 60
+
+- name: Create etcdctl environment file
+  template:
+    src: etcdctl.env.j2
+    dest: /etc/profile.d/etcdctl.sh
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Verify etcd cluster health
+  command: >
+    etcdctl endpoint health
+  environment:
+    ETCDCTL_API: "3"
+    ETCDCTL_ENDPOINTS: "{{ etcd_endpoints_url }}"
+    ETCDCTL_CACERT: "{{ etcd_tls_cert_path }}/ca.crt"
+    ETCDCTL_CERT: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}.crt"
+    ETCDCTL_KEY: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}.key"
+  register: etcd_health
+  changed_when: false
+  retries: 10
+  delay: 5
+  until: etcd_health.rc == 0
+  when: etcd_tls_enabled | default(true)
+
+- name: Verify etcd cluster health (no TLS)
+  command: >
+    etcdctl --endpoints=http://{{ private_ip | default(ansible_host) }}:{{ etcd_client_port }}
+    endpoint health
+  environment:
+    ETCDCTL_API: "3"
+  register: etcd_health_notls
+  changed_when: false
+  retries: 10
+  delay: 5
+  until: etcd_health_notls.rc == 0
+  when: not (etcd_tls_enabled | default(true))

@@ -1,0 +1,162 @@
+---
+# Common tasks for all nodes
+
+- name: Update apt cache
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600
+  when: ansible_os_family == "Debian"
+
+- name: Install common packages (Debian/Ubuntu)
+  apt:
+    name: "{{ packages_common }}"
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Install common packages (RHEL)
+  yum:
+    name: "{{ packages_common_rhel | default(packages_common) }}"
+    state: present
+  when: ansible_os_family == "RedHat"
+
+- name: Install OpenSSL for certificate generation
+  package:
+    name: openssl
+    state: present
+
+- name: Configure /etc/hosts for cluster name resolution
+  template:
+    src: hosts.j2
+    dest: /etc/hosts
+    owner: root
+    group: root
+    mode: '0644'
+  tags: hosts
+
+- name: Set hostname
+  hostname:
+    name: "{{ inventory_hostname }}"
+
+- name: Install Percona release package (Debian/Ubuntu)
+  apt:
+    deb: "{{ percona_release_url_deb }}"
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Install Percona release package (RHEL)
+  yum:
+    name: "{{ percona_release_url_rpm }}"
+    state: present
+    disable_gpg_check: yes
+  when: ansible_os_family == "RedHat"
+
+- name: Enable Percona PostgreSQL repository (Debian)
+  command: percona-release setup ppg{{ postgresql_version }}
+  args:
+    creates: /etc/apt/sources.list.d/percona-ppg-{{ postgresql_version }}-release.list
+  when: ansible_os_family == "Debian"
+
+- name: Enable Percona PostgreSQL repository (RHEL)
+  command: percona-release setup ppg{{ postgresql_version }}
+  args:
+    creates: /etc/yum.repos.d/percona-ppg-{{ postgresql_version }}-release.repo
+  when: ansible_os_family == "RedHat"
+
+- name: Update apt cache after adding Percona repo
+  apt:
+    update_cache: yes
+  when: ansible_os_family == "Debian"
+
+- name: Ensure postgres group exists
+  group:
+    name: postgres
+    state: present
+    system: yes
+
+- name: Check if postgres user already exists
+  getent:
+    database: passwd
+    key: postgres
+  register: postgres_user_check
+  ignore_errors: yes
+
+- name: Ensure postgres user exists
+  user:
+    name: postgres
+    group: postgres
+    shell: /bin/bash
+    home: /var/lib/postgresql
+    createhome: yes
+    system: yes
+    state: present
+  when: postgres_user_check is failed
+
+- name: Create postgres home directory
+  file:
+    path: /var/lib/postgresql
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: '0755'
+
+- name: Disable transparent huge pages
+  shell: |
+    echo never > /sys/kernel/mm/transparent_hugepage/enabled
+    echo never > /sys/kernel/mm/transparent_hugepage/defrag
+  changed_when: false
+  ignore_errors: yes
+
+- name: Set sysctl parameters for PostgreSQL
+  sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    state: present
+    reload: yes
+    sysctl_file: /etc/sysctl.d/99-postgresql.conf
+  loop:
+    - { name: 'vm.swappiness', value: '1' }
+    - { name: 'net.core.somaxconn', value: '65535' }
+    - { name: 'net.ipv4.tcp_max_syn_backlog', value: '65535' }
+    - { name: 'net.ipv4.ip_local_port_range', value: '1024 65535' }
+  ignore_errors: yes
+
+# vm.overcommit_memory=2 is best for PostgreSQL but breaks Docker
+# Monitoring servers need vm.overcommit_memory=1 for Docker/PMM
+- name: Set vm.overcommit_memory for PostgreSQL nodes
+  sysctl:
+    name: vm.overcommit_memory
+    value: "2"
+    state: present
+    reload: yes
+    sysctl_file: /etc/sysctl.d/99-postgresql.conf
+  when: inventory_hostname not in groups.get('monitoring_servers', [])
+  ignore_errors: yes
+
+- name: Set vm.overcommit_memory for monitoring servers (Docker compatible)
+  sysctl:
+    name: vm.overcommit_memory
+    value: "1"
+    state: present
+    reload: yes
+    sysctl_file: /etc/sysctl.d/99-docker.conf
+  when: inventory_hostname in groups.get('monitoring_servers', [])
+  ignore_errors: yes
+
+- name: Increase file descriptor limits for postgres
+  pam_limits:
+    domain: postgres
+    limit_type: "{{ item.type }}"
+    limit_item: nofile
+    value: "{{ item.value }}"
+  loop:
+    - { type: 'soft', value: '65536' }
+    - { type: 'hard', value: '65536' }
+  ignore_errors: yes
+
+- name: Configure systemd to allow higher limits
+  lineinfile:
+    path: /etc/systemd/system.conf
+    regexp: '^#?DefaultLimitNOFILE='
+    line: 'DefaultLimitNOFILE=65536'
+  notify: reload systemd
+  ignore_errors: yes

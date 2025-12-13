@@ -1,0 +1,172 @@
+{% set cluster_ip = private_ip | default(ansible_host) -%}
+scope: {{ patroni_scope }}
+namespace: {{ patroni_namespace }}
+name: {{ patroni_name }}
+
+restapi:
+  listen: 0.0.0.0:{{ patroni_restapi_port }}
+  connect_address: {{ cluster_ip }}:{{ patroni_restapi_port }}
+{% if patroni_tls_enabled | default(true) %}
+  cafile: {{ patroni_tls_cert_path }}/ca.crt
+  certfile: {{ patroni_tls_cert_path }}/{{ inventory_hostname }}.crt
+  keyfile: {{ patroni_tls_cert_path }}/{{ inventory_hostname }}.key
+  verify_client: optional
+{% endif %}
+{% if patroni_restapi_username is defined and patroni_restapi_username %}
+  authentication:
+    username: {{ patroni_restapi_username }}
+    password: {{ patroni_restapi_password }}
+{% endif %}
+
+{% if etcd_tls_enabled | default(true) %}
+etcd3:
+  hosts: {{ etcd_endpoints }}
+  protocol: https
+  cacert: {{ etcd_tls_cert_path }}/ca.crt
+  cert: {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.crt
+  key: {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.key
+{% else %}
+etcd3:
+  hosts: {{ etcd_endpoints }}
+{% endif %}
+
+bootstrap:
+  dcs:
+    ttl: {{ patroni_dcs.ttl | default(30) }}
+    loop_wait: {{ patroni_dcs.loop_wait | default(10) }}
+    retry_timeout: {{ patroni_dcs.retry_timeout | default(10) }}
+    maximum_lag_on_failover: {{ patroni_dcs.maximum_lag_on_failover | default(1048576) }}
+    master_start_timeout: {{ patroni_dcs.master_start_timeout | default(300) }}
+    synchronous_mode: {{ patroni_dcs.synchronous_mode | default(false) | lower }}
+    synchronous_mode_strict: {{ patroni_dcs.synchronous_mode_strict | default(false) | lower }}
+    postgresql:
+      use_pg_rewind: {{ patroni_dcs.postgresql.use_pg_rewind | default(true) | lower }}
+      use_slots: {{ patroni_dcs.postgresql.use_slots | default(true) | lower }}
+      parameters:
+{% for key, value in patroni_dcs.postgresql.parameters.items() %}
+        {{ key }}: {{ value | to_json }}
+{% endfor %}
+{% if pgbackrest_enabled | default(false) %}
+        archive_command: 'pgbackrest --stanza={{ pgbackrest_stanza }} archive-push {{ "%" }}p'
+{% else %}
+        archive_command: 'cp -f {{ "%" }}p /home/postgres/archived/{{ "%" }}f'
+{% endif %}
+
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+
+  pg_hba:
+    # Local connections
+    - local all all peer
+    - host all all 127.0.0.1/32 scram-sha-256
+
+    # Replication - cluster nodes only
+    - host replication {{ postgresql_replication_user }} 127.0.0.1/32 scram-sha-256
+{% for host in groups['postgres_cluster'] %}
+    - host replication {{ postgresql_replication_user }} {{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}/32 scram-sha-256
+{% endfor %}
+
+    # HAProxy health checks
+{% for host in groups['haproxy_nodes'] %}
+    - host all all {{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}/32 scram-sha-256
+{% endfor %}
+
+    # Backup server access
+{% for host in groups['backup_servers'] | default([]) %}
+    - host all all {{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}/32 scram-sha-256
+{% endfor %}
+
+    # PMM monitoring server access
+{% for host in groups['monitoring_servers'] | default([]) %}
+    - host all all {{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}/32 scram-sha-256
+{% endfor %}
+
+    # Application subnets (RESTRICTED - configure in group_vars/all.yml)
+{% for subnet in app_subnets | default(['10.0.0.0/8']) %}
+    - host all all {{ subnet }} scram-sha-256
+{% endfor %}
+
+  users:
+    {{ postgresql_superuser }}:
+      password: {{ postgresql_superuser_password }}
+      options:
+        - createrole
+        - createdb
+    {{ postgresql_replication_user }}:
+      password: {{ postgresql_replication_password }}
+      options:
+        - replication
+
+postgresql:
+  listen: 0.0.0.0:{{ postgresql_port }}
+  connect_address: {{ cluster_ip }}:{{ postgresql_port }}
+  data_dir: {{ postgresql_data_dir }}
+  bin_dir: {{ postgresql_bin_dir }}
+  pgpass: /tmp/pgpass0
+  authentication:
+    replication:
+      username: {{ postgresql_replication_user }}
+      password: {{ postgresql_replication_password }}
+    superuser:
+      username: {{ postgresql_superuser }}
+      password: {{ postgresql_superuser_password }}
+  parameters:
+    unix_socket_directories: '/var/run/postgresql'
+  pg_hba:
+    # Local connections
+    - local all all peer
+    - host all all 127.0.0.1/32 scram-sha-256
+
+    # Replication - cluster nodes only
+    - host replication {{ postgresql_replication_user }} 127.0.0.1/32 scram-sha-256
+{% for host in groups['postgres_cluster'] %}
+    - host replication {{ postgresql_replication_user }} {{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}/32 scram-sha-256
+{% endfor %}
+
+    # HAProxy health checks
+{% for host in groups['haproxy_nodes'] %}
+    - host all all {{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}/32 scram-sha-256
+{% endfor %}
+
+    # Backup server access
+{% for host in groups['backup_servers'] | default([]) %}
+    - host all all {{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}/32 scram-sha-256
+{% endfor %}
+
+    # PMM monitoring server access
+{% for host in groups['monitoring_servers'] | default([]) %}
+    - host all all {{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}/32 scram-sha-256
+{% endfor %}
+
+    # Application subnets (RESTRICTED - configure in group_vars/all.yml)
+{% for subnet in app_subnets | default(['10.0.0.0/8']) %}
+    - host all all {{ subnet }} scram-sha-256
+{% endfor %}
+
+{% if pgbackrest_enabled | default(false) %}
+  create_replica_methods:
+    - pgbackrest
+    - basebackup
+  pgbackrest:
+    command: pgbackrest --stanza={{ pgbackrest_stanza }} --delta restore
+    keep_data: True
+    no_params: True
+  basebackup:
+    checkpoint: fast
+  recovery_conf:
+    restore_command: 'pgbackrest --stanza={{ pgbackrest_stanza }} archive-get {{ "%" }}f {{ "%" }}p'
+{% endif %}
+
+watchdog:
+  mode: {{ patroni_watchdog_mode | default('off') }}
+{% if patroni_watchdog_mode | default('off') != 'off' %}
+  device: /dev/watchdog
+  safety_margin: 5
+{% endif %}
+
+tags:
+  nofailover: false
+  noloadbalance: false
+  clonefrom: false
+  nosync: false

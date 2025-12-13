@@ -1,0 +1,63 @@
+---
+# PMM Client Configuration and Registration
+# =========================================
+
+- name: Check if PMM agent is already configured
+  stat:
+    path: /usr/local/percona/pmm2/config/pmm-agent.yaml
+  register: pmm_agent_config
+
+- name: Check current PMM server registration
+  command: pmm-admin status
+  register: pmm_status
+  changed_when: false
+  failed_when: false
+
+- name: Test connectivity to PMM Server
+  uri:
+    url: "https://{{ pmm_server_address }}:{{ pmm_server_https_port }}/v1/readyz"
+    validate_certs: no
+    status_code: 200
+  register: pmm_server_check
+  retries: 5
+  delay: 10
+  until: pmm_server_check.status == 200
+
+- name: Register PMM client with server
+  command: >
+    pmm-admin config
+    --server-url=https://admin:{{ pmm_admin_password }}@{{ pmm_server_address }}:{{ pmm_server_https_port }}
+    --server-insecure-tls={{ pmm_tls_skip_verify | lower }}
+    --force
+  register: pmm_register
+  when: >
+    not pmm_agent_config.stat.exists or
+    pmm_server_address not in (pmm_status.stdout | default(''))
+  no_log: false
+  ignore_errors: yes
+
+- name: Show registration error if failed
+  debug:
+    msg: "Registration failed: {{ pmm_register.stderr | default('unknown error') }}"
+  when: pmm_register.failed | default(false)
+
+- name: Wait for PMM agent to start
+  wait_for:
+    port: "{{ pmm_listen_port }}"
+    host: "127.0.0.1"
+    delay: 5
+    timeout: 60
+  when: pmm_register.changed | default(false)
+
+- name: Verify PMM agent connection
+  command: pmm-admin status
+  register: pmm_final_status
+  changed_when: false
+  retries: 5
+  delay: 5
+  until: "'Connected' in pmm_final_status.stdout"
+
+- name: Display PMM agent status
+  debug:
+    msg: "PMM Client registered on {{ inventory_hostname }}"
+  when: pmm_register.changed | default(false)

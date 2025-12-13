@@ -1,0 +1,17 @@
+---
+# Patroni defaults
+
+patroni_config_dir: /etc/patroni
+patroni_log_dir: /var/log/patroni
+patroni_user: postgres
+patroni_group: postgres
+
+# Bootstrap settings
+patroni_bootstrap_method: initdb
+patroni_bootstrap_dcs:
+  ttl: 30
+  loop_wait: 10
+  retry_timeout: 10
+  maximum_lag_on_failover: 1048576
+  master_start_timeout: 300
+  synchronous_mode: false

@@ -1,0 +1,257 @@
+---
+# Patroni installation and configuration
+
+- name: Set OS-specific PostgreSQL paths (Debian/Ubuntu)
+  set_fact:
+    postgresql_data_dir: "{{ postgresql_data_dir_debian }}"
+    postgresql_bin_dir: "{{ postgresql_bin_dir_debian }}"
+    postgresql_config_dir: "{{ postgresql_config_dir_debian }}"
+  when: ansible_os_family == "Debian"
+
+- name: Set OS-specific PostgreSQL paths (RHEL)
+  set_fact:
+    postgresql_data_dir: "{{ postgresql_data_dir_rhel }}"
+    postgresql_bin_dir: "{{ postgresql_bin_dir_rhel }}"
+    postgresql_config_dir: "{{ postgresql_config_dir_rhel }}"
+  when: ansible_os_family == "RedHat"
+
+- name: Install PostgreSQL packages (Debian/Ubuntu)
+  apt:
+    name:
+      - percona-postgresql-{{ postgresql_version }}
+      - percona-postgresql-contrib
+      - percona-postgresql-{{ postgresql_version }}-pgaudit
+      - python3-psycopg2
+      - python3-etcd
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Install PostgreSQL packages (RHEL)
+  yum:
+    name:
+      - percona-postgresql{{ postgresql_version }}-server
+      - percona-postgresql{{ postgresql_version }}-contrib
+      - python3-psycopg2
+      - python3-etcd
+    state: present
+  when: ansible_os_family == "RedHat"
+
+- name: Install Patroni (Debian/Ubuntu)
+  apt:
+    name: percona-patroni
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Install Patroni (RHEL)
+  yum:
+    name: percona-patroni
+    state: present
+  when: ansible_os_family == "RedHat"
+
+- name: Stop default PostgreSQL service (Debian)
+  systemd:
+    name: "postgresql"
+    state: stopped
+    enabled: no
+  ignore_errors: yes
+  when: ansible_os_family == "Debian"
+
+- name: Stop default PostgreSQL service (RHEL)
+  systemd:
+    name: "postgresql-{{ postgresql_version }}"
+    state: stopped
+    enabled: no
+  ignore_errors: yes
+  when: ansible_os_family == "RedHat"
+
+- name: Create Patroni config directory
+  file:
+    path: "{{ patroni_config_dir }}"
+    state: directory
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0750'
+
+- name: Create Patroni log directory
+  file:
+    path: "{{ patroni_log_dir }}"
+    state: directory
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0750'
+
+- name: Create PostgreSQL data parent directory
+  file:
+    path: "{{ postgresql_data_dir | dirname }}"
+    state: directory
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0755'
+
+- name: Create PostgreSQL data directory
+  file:
+    path: "{{ postgresql_data_dir }}"
+    state: directory
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0700'
+
+# Handle Debian PostgreSQL package initialization conflict
+# Debian's postgresql package initializes data dir with config in /etc/postgresql/
+# Patroni expects postgresql.conf in the data directory itself
+- name: Check if data directory has Debian-style initialization
+  stat:
+    path: "{{ postgresql_data_dir }}/PG_VERSION"
+  register: pg_version_file
+
+- name: Check if postgresql.conf exists in data directory
+  stat:
+    path: "{{ postgresql_data_dir }}/postgresql.conf"
+  register: postgresql_conf_file
+
+- name: Check if Patroni has initialized this cluster
+  stat:
+    path: "{{ postgresql_data_dir }}/patroni.dynamic.json"
+  register: patroni_dynamic_json
+
+- name: Clean data directory if initialized by Debian package (not Patroni)
+  block:
+    - name: Stop any running PostgreSQL processes
+      command: pkill -9 -u postgres postgres
+      ignore_errors: yes
+      changed_when: false
+
+    - name: Remove Debian-initialized data directory contents
+      file:
+        path: "{{ postgresql_data_dir }}"
+        state: absent
+
+    - name: Recreate empty data directory for Patroni
+      file:
+        path: "{{ postgresql_data_dir }}"
+        state: directory
+        owner: "{{ patroni_user }}"
+        group: "{{ patroni_group }}"
+        mode: '0700'
+  when:
+    - pg_version_file.stat.exists
+    - not postgresql_conf_file.stat.exists
+    - not patroni_dynamic_json.stat.exists
+
+- name: Create PostgreSQL socket directory
+  file:
+    path: /var/run/postgresql
+    state: directory
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0755'
+
+- name: Create archive directory
+  file:
+    path: /home/postgres/archived
+    state: directory
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0750'
+  when: not (pgbackrest_enabled | default(false))
+
+# TLS Configuration
+- name: Create Patroni TLS directory
+  file:
+    path: "{{ patroni_tls_cert_path }}"
+    state: directory
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0700'
+  when: patroni_tls_enabled | default(true)
+
+- name: Include Patroni TLS certificate tasks
+  include_tasks: tls.yml
+  when: patroni_tls_enabled | default(true)
+
+# Copy etcd certificates if etcd TLS is enabled
+- name: Create etcd TLS directory on PostgreSQL nodes
+  file:
+    path: "{{ etcd_tls_cert_path }}"
+    state: directory
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0700'
+  when: etcd_tls_enabled | default(true)
+
+- name: Fetch etcd CA certificate from etcd cluster
+  fetch:
+    src: "{{ etcd_tls_cert_path }}/ca.crt"
+    dest: "/tmp/etcd-ca-for-patroni.crt"
+    flat: yes
+  delegate_to: "{{ groups['etcd_cluster'][0] }}"
+  run_once: true
+  when: etcd_tls_enabled | default(true)
+
+- name: Copy etcd CA certificate to PostgreSQL nodes
+  copy:
+    src: "/tmp/etcd-ca-for-patroni.crt"
+    dest: "{{ etcd_tls_cert_path }}/ca.crt"
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0644'
+  when: etcd_tls_enabled | default(true)
+
+- name: Generate etcd client certificate for Patroni
+  include_tasks: etcd-client-cert.yml
+  when: etcd_tls_enabled | default(true)
+
+- name: Configure Patroni
+  template:
+    src: patroni.yml.j2
+    dest: "{{ patroni_config_dir }}/patroni.yml"
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0640'
+  notify: restart patroni
+
+- name: Create Patroni systemd service
+  template:
+    src: patroni.service.j2
+    dest: /etc/systemd/system/patroni.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - reload systemd
+    - restart patroni
+
+- name: Reload systemd
+  systemd:
+    daemon_reload: yes
+
+- name: Enable and start Patroni service
+  systemd:
+    name: patroni
+    state: started
+    enabled: yes
+
+- name: Wait for Patroni to be ready
+  wait_for:
+    port: "{{ patroni_restapi_port }}"
+    host: "{{ private_ip | default(ansible_host) }}"
+    delay: 10
+    timeout: 180
+
+- name: Wait for PostgreSQL to be ready
+  wait_for:
+    port: "{{ postgresql_port }}"
+    host: "{{ private_ip | default(ansible_host) }}"
+    delay: 5
+    timeout: 180
+
+- name: Check Patroni cluster status
+  command: >
+    patronictl -c {{ patroni_config_dir }}/patroni.yml list
+  become: yes
+  become_user: "{{ patroni_user }}"
+  register: patroni_status
+  changed_when: false
+  retries: 10
+  delay: 10
+  until: patroni_status.rc == 0

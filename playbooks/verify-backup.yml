@@ -1,0 +1,121 @@
+---
+# Verify pgBackRest backup integrity
+# Run with: ansible-playbook -i inventory/hosts.yml playbooks/verify-backup.yml
+#
+# This playbook performs:
+# 1. Checks stanza configuration
+# 2. Verifies backup repository accessibility
+# 3. Lists available backups
+# 4. Performs backup verification (checksums)
+#
+# For a full restore test, use playbooks/test-restore.yml
+
+- name: Verify pgBackRest backup integrity
+  hosts: backup_servers[0]
+  become: yes
+  become_user: postgres
+
+  tasks:
+    - name: Check pgBackRest stanza configuration
+      command: pgbackrest --stanza={{ pgbackrest_stanza }} check
+      register: stanza_check
+      changed_when: false
+      failed_when: false
+
+    - name: Display stanza check result
+      debug:
+        msg: |
+          Stanza Check Result:
+          {{ 'PASSED' if stanza_check.rc == 0 else 'FAILED' }}
+          {{ stanza_check.stdout }}
+          {{ stanza_check.stderr if stanza_check.rc != 0 else '' }}
+
+    - name: Get backup info
+      command: pgbackrest --stanza={{ pgbackrest_stanza }} info
+      register: backup_info
+      changed_when: false
+      failed_when: false
+
+    - name: Display backup information
+      debug:
+        var: backup_info.stdout_lines
+
+    - name: Get detailed backup info (JSON)
+      command: pgbackrest --stanza={{ pgbackrest_stanza }} info --output=json
+      register: backup_info_json
+      changed_when: false
+      failed_when: false
+
+    - name: Parse backup count
+      set_fact:
+        backup_data: "{{ backup_info_json.stdout | from_json }}"
+      when: backup_info_json.rc == 0
+
+    - name: Display backup summary
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════
+          Backup Summary for stanza: {{ pgbackrest_stanza }}
+          ═══════════════════════════════════════════════════════════
+          {% if backup_data is defined and backup_data | length > 0 %}
+          {% set stanza = backup_data[0] %}
+          Status: {{ stanza.status.message | default('Unknown') }}
+          {% if stanza.backup is defined and stanza.backup | length > 0 %}
+          Total Backups: {{ stanza.backup | length }}
+          Latest Backup: {{ stanza.backup[-1].timestamp.stop | default('N/A') }}
+          Latest Type: {{ stanza.backup[-1].type | default('N/A') }}
+          {% else %}
+          No backups found!
+          {% endif %}
+          {% else %}
+          Unable to parse backup information
+          {% endif %}
+          ═══════════════════════════════════════════════════════════
+      when: backup_info_json.rc == 0
+
+    - name: Verify latest backup (if exists)
+      command: pgbackrest --stanza={{ pgbackrest_stanza }} verify
+      register: verify_result
+      changed_when: false
+      failed_when: false
+      when: backup_data is defined and backup_data[0].backup is defined and backup_data[0].backup | length > 0
+
+    - name: Display verification result
+      debug:
+        msg: |
+          Backup Verification: {{ 'PASSED' if verify_result.rc == 0 else 'FAILED' }}
+          {{ verify_result.stdout if verify_result.stdout else '' }}
+          {{ verify_result.stderr if verify_result.rc != 0 and verify_result.stderr else '' }}
+      when: verify_result is defined
+
+    - name: Check WAL archive status
+      command: pgbackrest --stanza={{ pgbackrest_stanza }} info --output=json
+      register: wal_info
+      changed_when: false
+
+    - name: Final status summary
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════
+          BACKUP VERIFICATION COMPLETE
+          ═══════════════════════════════════════════════════════════
+          Stanza Check: {{ 'PASS' if stanza_check.rc == 0 else 'FAIL' }}
+          Backup Verify: {{ 'PASS' if (verify_result is defined and verify_result.rc == 0) else 'N/A or FAIL' }}
+
+          {% if stanza_check.rc != 0 %}
+          WARNING: Stanza check failed. Run:
+            pgbackrest --stanza={{ pgbackrest_stanza }} stanza-create
+          {% endif %}
+
+          {% if backup_data is not defined or backup_data[0].backup is not defined or backup_data[0].backup | length == 0 %}
+          WARNING: No backups found! Run:
+            pgbackrest --stanza={{ pgbackrest_stanza }} backup --type=full
+          {% endif %}
+          ═══════════════════════════════════════════════════════════
+
+    - name: Assert backup health
+      assert:
+        that:
+          - stanza_check.rc == 0
+        fail_msg: "Backup verification failed! Check pgBackRest configuration."
+        success_msg: "Backup system is healthy."

@@ -1,0 +1,128 @@
+---
+# TLS certificate generation for pgBackRest
+
+- name: Generate CA private key on first backup server
+  command: >
+    openssl genrsa -out {{ pgbackrest_tls_cert_path }}/ca.key 4096
+  args:
+    creates: "{{ pgbackrest_tls_cert_path }}/ca.key"
+  when: inventory_hostname == groups['backup_servers'][0]
+  run_once: true
+
+- name: Generate CA certificate on first backup server
+  command: >
+    openssl req -new -x509 -days 3650 -key {{ pgbackrest_tls_cert_path }}/ca.key
+    -out {{ pgbackrest_tls_cert_path }}/ca.crt -subj "/CN=pgbackrest-ca"
+  args:
+    creates: "{{ pgbackrest_tls_cert_path }}/ca.crt"
+  when: inventory_hostname == groups['backup_servers'][0]
+  run_once: true
+
+- name: Fetch CA certificate from backup server
+  fetch:
+    src: "{{ pgbackrest_tls_cert_path }}/ca.crt"
+    dest: "/tmp/pgbackrest-ca.crt"
+    flat: yes
+  when: inventory_hostname == groups['backup_servers'][0]
+  run_once: true
+
+- name: Fetch CA key from backup server
+  fetch:
+    src: "{{ pgbackrest_tls_cert_path }}/ca.key"
+    dest: "/tmp/pgbackrest-ca.key"
+    flat: yes
+  when: inventory_hostname == groups['backup_servers'][0]
+  run_once: true
+
+- name: Copy CA certificate to all nodes
+  copy:
+    src: "/tmp/pgbackrest-ca.crt"
+    dest: "{{ pgbackrest_tls_cert_path }}/ca.crt"
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0644'
+
+- name: Copy CA key to backup servers
+  copy:
+    src: "/tmp/pgbackrest-ca.key"
+    dest: "{{ pgbackrest_tls_cert_path }}/ca.key"
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0600'
+  when: inventory_hostname in groups['backup_servers']
+
+- name: Generate server private key
+  command: >
+    openssl genrsa -out {{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.key 4096
+  args:
+    creates: "{{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.key"
+
+- name: Set permissions on server key
+  file:
+    path: "{{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.key"
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0600'
+
+- name: Generate server CSR
+  command: >
+    openssl req -new -key {{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.key
+    -out {{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.csr
+    -subj "/CN={{ inventory_hostname }}"
+  args:
+    creates: "{{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.csr"
+
+# For PostgreSQL nodes, we need to transfer CSR to backup server for signing
+- name: Fetch CSR from PostgreSQL node to control host
+  fetch:
+    src: "{{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.csr"
+    dest: "/tmp/pgbackrest-csr/{{ inventory_hostname }}.csr"
+    flat: yes
+  when: inventory_hostname in groups['postgres_cluster']
+
+- name: Copy CSR to backup server for signing
+  copy:
+    src: "/tmp/pgbackrest-csr/{{ inventory_hostname }}.csr"
+    dest: "{{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.csr"
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0644'
+  delegate_to: "{{ groups['backup_servers'][0] }}"
+  when: inventory_hostname in groups['postgres_cluster']
+
+- name: Sign server certificate with CA on backup server
+  command: >
+    openssl x509 -req -days 3650
+    -in {{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.csr
+    -CA {{ pgbackrest_tls_cert_path }}/ca.crt
+    -CAkey {{ pgbackrest_tls_cert_path }}/ca.key
+    -CAcreateserial
+    -out {{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.crt
+  args:
+    creates: "{{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.crt"
+  delegate_to: "{{ groups['backup_servers'][0] }}"
+
+- name: Fetch signed certificate from backup server
+  fetch:
+    src: "{{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.crt"
+    dest: "/tmp/pgbackrest-certs/{{ inventory_hostname }}.crt"
+    flat: yes
+  delegate_to: "{{ groups['backup_servers'][0] }}"
+  when: inventory_hostname in groups['postgres_cluster']
+
+- name: Copy signed certificate to PostgreSQL node
+  copy:
+    src: "/tmp/pgbackrest-certs/{{ inventory_hostname }}.crt"
+    dest: "{{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.crt"
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0644'
+  when: inventory_hostname in groups['postgres_cluster']
+
+- name: Set permissions on signed certificate (backup server)
+  file:
+    path: "{{ pgbackrest_tls_cert_path }}/{{ inventory_hostname }}.crt"
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0644'
+  when: inventory_hostname in groups['backup_servers']

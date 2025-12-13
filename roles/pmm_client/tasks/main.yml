@@ -1,0 +1,17 @@
+---
+# PMM Client Main Tasks
+# =====================
+
+- name: Include installation tasks
+  include_tasks: install.yml
+
+- name: Include configuration tasks
+  include_tasks: configure.yml
+
+- name: Include PostgreSQL monitoring tasks
+  include_tasks: postgres.yml
+  when: inventory_hostname in groups['postgres_cluster']
+
+- name: Include HAProxy monitoring tasks
+  include_tasks: haproxy.yml
+  when: inventory_hostname in groups['haproxy_nodes']

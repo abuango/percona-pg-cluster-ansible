@@ -1,0 +1,30 @@
+---
+# PostgreSQL User Management Tasks
+
+- name: Install psycopg2 for Ansible PostgreSQL modules
+  apt:
+    name: python3-psycopg2
+    state: present
+  when: ansible_os_family == "Debian"
+  delegate_to: "{{ pg_host }}"
+  run_once: true
+
+- name: Include database management tasks
+  include_tasks: databases.yml
+  when: pg_databases | length > 0
+  tags: [databases]
+
+- name: Include user management tasks
+  include_tasks: users.yml
+  when: pg_users | length > 0
+  tags: [users]
+
+- name: Include privilege management tasks
+  include_tasks: privileges.yml
+  when: pg_privileges | length > 0
+  tags: [privileges]
+
+- name: Include role membership tasks
+  include_tasks: memberships.yml
+  when: pg_role_memberships | length > 0
+  tags: [memberships]

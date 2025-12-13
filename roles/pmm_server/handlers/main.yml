@@ -1,0 +1,14 @@
+---
+# PMM Server Handlers
+
+- name: restart docker
+  systemd:
+    name: docker
+    state: restarted
+    daemon_reload: yes
+
+- name: restart pmm-server
+  community.docker.docker_container:
+    name: "{{ pmm_server_container_name }}"
+    state: started
+    restart: yes

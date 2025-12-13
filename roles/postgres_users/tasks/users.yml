@@ -1,0 +1,45 @@
+---
+# User management tasks
+
+- name: Manage PostgreSQL users
+  postgresql_user:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    name: "{{ item.name }}"
+    password: "{{ item.password | default(omit) }}"
+    encrypted: "{{ item.encrypted | default(pg_user_default_encrypted) }}"
+    state: "{{ item.state | default('present') }}"
+    role_attr_flags: "{{ item.role_attr_flags | default(omit) }}"
+    conn_limit: "{{ item.conn_limit | default(pg_user_default_conn_limit) }}"
+    expires: "{{ item.expires | default(omit) }}"
+    comment: "{{ item.comment | default(omit) }}"
+  loop: "{{ pg_users }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.state | default('present') }})"
+  delegate_to: "{{ pg_host }}"
+  no_log: "{{ item.no_log | default(true) }}"
+  tags: [users]
+
+- name: Set user options (LOGIN, CREATEDB, etc.)
+  postgresql_user:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    name: "{{ item.name }}"
+    role_attr_flags: >-
+      {{ 'LOGIN' if item.login | default(pg_user_default_login) else 'NOLOGIN' }},
+      {{ 'CREATEDB' if item.createdb | default(pg_user_default_createdb) else 'NOCREATEDB' }},
+      {{ 'CREATEROLE' if item.createrole | default(pg_user_default_createrole) else 'NOCREATEROLE' }},
+      {{ 'SUPERUSER' if item.superuser | default(pg_user_default_superuser) else 'NOSUPERUSER' }},
+      {{ 'REPLICATION' if item.replication | default(pg_user_default_replication) else 'NOREPLICATION' }}
+  loop: "{{ pg_users | selectattr('state', 'undefined') | list + pg_users | selectattr('state', 'equalto', 'present') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  delegate_to: "{{ pg_host }}"
+  when:
+    - item.role_attr_flags is not defined
+    - (item.login is defined) or (item.createdb is defined) or (item.createrole is defined) or (item.superuser is defined) or (item.replication is defined)
+  tags: [users]

@@ -1,0 +1,146 @@
+---
+# Privilege management tasks
+
+# Grant/revoke database-level privileges
+- name: Manage database privileges
+  postgresql_privs:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    database: "{{ item.database }}"
+    roles: "{{ item.user }}"
+    type: database
+    privs: "{{ item.privs | default('CONNECT') }}"
+    state: "{{ item.state | default('present') }}"
+    grant_option: "{{ item.grant_option | default(omit) }}"
+  loop: "{{ pg_privileges | selectattr('type', 'equalto', 'database') | list }}"
+  loop_control:
+    label: "{{ item.user }} -> {{ item.database }} ({{ item.privs | default('CONNECT') }})"
+  delegate_to: "{{ pg_host }}"
+  tags: [privileges]
+
+# Grant/revoke schema-level privileges
+- name: Manage schema privileges
+  postgresql_privs:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    database: "{{ item.database }}"
+    roles: "{{ item.user }}"
+    type: schema
+    objs: "{{ item.schema | default('public') }}"
+    privs: "{{ item.privs | default('USAGE') }}"
+    state: "{{ item.state | default('present') }}"
+    grant_option: "{{ item.grant_option | default(omit) }}"
+  loop: "{{ pg_privileges | selectattr('type', 'equalto', 'schema') | list }}"
+  loop_control:
+    label: "{{ item.user }} -> {{ item.database }}.{{ item.schema | default('public') }} ({{ item.privs | default('USAGE') }})"
+  delegate_to: "{{ pg_host }}"
+  tags: [privileges]
+
+# Grant/revoke table-level privileges
+- name: Manage table privileges
+  postgresql_privs:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    database: "{{ item.database }}"
+    roles: "{{ item.user }}"
+    type: table
+    schema: "{{ item.schema | default('public') }}"
+    objs: "{{ item.tables | default('ALL_IN_SCHEMA') }}"
+    privs: "{{ item.privs | default('SELECT') }}"
+    state: "{{ item.state | default('present') }}"
+    grant_option: "{{ item.grant_option | default(omit) }}"
+  loop: "{{ pg_privileges | selectattr('type', 'equalto', 'table') | list }}"
+  loop_control:
+    label: "{{ item.user }} -> {{ item.database }}.{{ item.schema | default('public') }}.{{ item.tables | default('ALL_IN_SCHEMA') }}"
+  delegate_to: "{{ pg_host }}"
+  tags: [privileges]
+
+# Grant/revoke sequence privileges
+- name: Manage sequence privileges
+  postgresql_privs:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    database: "{{ item.database }}"
+    roles: "{{ item.user }}"
+    type: sequence
+    schema: "{{ item.schema | default('public') }}"
+    objs: "{{ item.sequences | default('ALL_IN_SCHEMA') }}"
+    privs: "{{ item.privs | default('USAGE,SELECT') }}"
+    state: "{{ item.state | default('present') }}"
+    grant_option: "{{ item.grant_option | default(omit) }}"
+  loop: "{{ pg_privileges | selectattr('type', 'equalto', 'sequence') | list }}"
+  loop_control:
+    label: "{{ item.user }} -> {{ item.database }}.{{ item.schema | default('public') }} sequences"
+  delegate_to: "{{ pg_host }}"
+  tags: [privileges]
+
+# Grant/revoke function privileges
+- name: Manage function privileges
+  postgresql_privs:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    database: "{{ item.database }}"
+    roles: "{{ item.user }}"
+    type: function
+    schema: "{{ item.schema | default('public') }}"
+    objs: "{{ item.functions }}"
+    privs: "{{ item.privs | default('EXECUTE') }}"
+    state: "{{ item.state | default('present') }}"
+    grant_option: "{{ item.grant_option | default(omit) }}"
+  loop: "{{ pg_privileges | selectattr('type', 'equalto', 'function') | list }}"
+  loop_control:
+    label: "{{ item.user }} -> {{ item.database }}.{{ item.schema | default('public') }}.{{ item.functions }}"
+  delegate_to: "{{ pg_host }}"
+  tags: [privileges]
+
+# Set default privileges for future objects
+- name: Set default privileges for future tables
+  postgresql_privs:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    database: "{{ item.database }}"
+    roles: "{{ item.user }}"
+    type: default_privs
+    schema: "{{ item.schema | default('public') }}"
+    objs: TABLES
+    privs: "{{ item.privs }}"
+    state: "{{ item.state | default('present') }}"
+    target_roles: "{{ item.target_roles | default(omit) }}"
+  loop: "{{ pg_privileges | selectattr('type', 'equalto', 'default_tables') | list }}"
+  loop_control:
+    label: "{{ item.user }} -> {{ item.database }} default table privs"
+  delegate_to: "{{ pg_host }}"
+  tags: [privileges, default_privileges]
+
+# Set default privileges for future sequences
+- name: Set default privileges for future sequences
+  postgresql_privs:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    database: "{{ item.database }}"
+    roles: "{{ item.user }}"
+    type: default_privs
+    schema: "{{ item.schema | default('public') }}"
+    objs: SEQUENCES
+    privs: "{{ item.privs | default('USAGE,SELECT') }}"
+    state: "{{ item.state | default('present') }}"
+    target_roles: "{{ item.target_roles | default(omit) }}"
+  loop: "{{ pg_privileges | selectattr('type', 'equalto', 'default_sequences') | list }}"
+  loop_control:
+    label: "{{ item.user }} -> {{ item.database }} default sequence privs"
+  delegate_to: "{{ pg_host }}"
+  tags: [privileges, default_privileges]

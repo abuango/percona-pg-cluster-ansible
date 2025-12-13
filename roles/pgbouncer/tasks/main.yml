@@ -1,0 +1,74 @@
+---
+# PgBouncer installation and configuration
+
+- name: Install PgBouncer (Debian/Ubuntu)
+  apt:
+    name: pgbouncer
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Install PgBouncer (RHEL)
+  yum:
+    name: pgbouncer
+    state: present
+  when: ansible_os_family == "RedHat"
+
+# Stop any auto-started service so we can configure it properly
+- name: Stop PgBouncer service for configuration
+  systemd:
+    name: pgbouncer
+    state: stopped
+  ignore_errors: yes
+
+- name: Create PgBouncer directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ pgbouncer_user }}"
+    group: "{{ pgbouncer_group }}"
+    mode: '0750'
+  loop:
+    - "{{ pgbouncer_config_dir }}"
+    - "{{ pgbouncer_log_dir }}"
+    - "{{ pgbouncer_run_dir }}"
+
+- name: Configure PgBouncer
+  template:
+    src: pgbouncer.ini.j2
+    dest: "{{ pgbouncer_config_dir }}/pgbouncer.ini"
+    owner: "{{ pgbouncer_user }}"
+    group: "{{ pgbouncer_group }}"
+    mode: '0640'
+
+- name: Create PgBouncer userlist
+  template:
+    src: userlist.txt.j2
+    dest: "{{ pgbouncer_config_dir }}/userlist.txt"
+    owner: "{{ pgbouncer_user }}"
+    group: "{{ pgbouncer_group }}"
+    mode: '0600'
+
+- name: Create PgBouncer systemd service
+  template:
+    src: pgbouncer.service.j2
+    dest: /etc/systemd/system/pgbouncer.service
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Reload systemd
+  systemd:
+    daemon_reload: yes
+
+- name: Enable and start PgBouncer with new config
+  systemd:
+    name: pgbouncer
+    state: restarted
+    enabled: yes
+
+- name: Wait for PgBouncer to be ready
+  wait_for:
+    port: "{{ pgbouncer_port }}"
+    host: "{{ private_ip | default(ansible_host) }}"
+    delay: 2
+    timeout: 30

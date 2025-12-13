@@ -1,0 +1,141 @@
+---
+# SSH key setup for pgBackRest
+
+# Generate SSH key on backup server
+- name: Create .ssh directory on backup server
+  file:
+    path: /home/{{ pgbackrest_user }}/.ssh
+    state: directory
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0700'
+  when: inventory_hostname in groups['backup_servers']
+
+- name: Generate SSH key on backup server
+  command: ssh-keygen -t rsa -b 4096 -f /home/{{ pgbackrest_user }}/.ssh/id_rsa -N ""
+  args:
+    creates: /home/{{ pgbackrest_user }}/.ssh/id_rsa
+  become: true
+  become_user: "{{ pgbackrest_user }}"
+  when: inventory_hostname in groups['backup_servers']
+
+- name: Set permissions on backup server SSH key
+  file:
+    path: /home/{{ pgbackrest_user }}/.ssh/id_rsa
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0600'
+  when: inventory_hostname in groups['backup_servers']
+
+- name: Fetch backup server public key
+  slurp:
+    src: /home/{{ pgbackrest_user }}/.ssh/id_rsa.pub
+  when: inventory_hostname in groups['backup_servers']
+  register: backup_pubkey
+
+- name: Set backup server public key fact
+  set_fact:
+    backup_server_pubkey: "{{ backup_pubkey.content | b64decode | trim }}"
+  when: inventory_hostname in groups['backup_servers']
+  delegate_to: "{{ groups['backup_servers'][0] }}"
+  delegate_facts: true
+
+# Generate SSH key on PostgreSQL nodes
+- name: Create .ssh directory on PostgreSQL nodes
+  file:
+    path: /var/lib/postgresql/.ssh
+    state: directory
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0700'
+  when: inventory_hostname in groups['postgres_cluster']
+
+- name: Generate SSH key on PostgreSQL nodes
+  command: ssh-keygen -t rsa -b 4096 -f /var/lib/postgresql/.ssh/id_rsa -N ""
+  args:
+    creates: /var/lib/postgresql/.ssh/id_rsa
+  become: true
+  become_user: "{{ pgbackrest_user }}"
+  when: inventory_hostname in groups['postgres_cluster']
+
+- name: Set permissions on PostgreSQL node SSH key
+  file:
+    path: /var/lib/postgresql/.ssh/id_rsa
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0600'
+  when: inventory_hostname in groups['postgres_cluster']
+
+- name: Fetch PostgreSQL node public keys
+  slurp:
+    src: /var/lib/postgresql/.ssh/id_rsa.pub
+  when: inventory_hostname in groups['postgres_cluster']
+  register: pg_pubkey
+
+# Distribute backup server's public key to PostgreSQL nodes
+- name: Add backup server key to PostgreSQL nodes authorized_keys
+  authorized_key:
+    user: "{{ pgbackrest_user }}"
+    key: "{{ hostvars[groups['backup_servers'][0]]['backup_server_pubkey'] }}"
+    state: present
+    path: /var/lib/postgresql/.ssh/authorized_keys
+  when: inventory_hostname in groups['postgres_cluster']
+
+# Distribute PostgreSQL nodes' public keys to backup server
+- name: Add PostgreSQL nodes keys to backup server authorized_keys
+  authorized_key:
+    user: "{{ pgbackrest_user }}"
+    key: "{{ hostvars[item]['pg_pubkey']['content'] | b64decode | trim }}"
+    state: present
+    path: /home/{{ pgbackrest_user }}/.ssh/authorized_keys
+  loop: "{{ groups['postgres_cluster'] }}"
+  when: inventory_hostname in groups['backup_servers']
+
+# Add host keys to known_hosts to prevent interactive prompts
+- name: Scan PostgreSQL node host keys
+  command: ssh-keyscan -H {{ hostvars[item]['inventory_hostname'] }}
+  loop: "{{ groups['postgres_cluster'] }}"
+  when: inventory_hostname in groups['backup_servers']
+  register: pg_host_keys
+  changed_when: false
+
+- name: Add PostgreSQL node host keys to backup server known_hosts
+  known_hosts:
+    name: "{{ item.item }}"
+    key: "{{ item.stdout }}"
+    path: /home/{{ pgbackrest_user }}/.ssh/known_hosts
+    state: present
+  loop: "{{ pg_host_keys.results }}"
+  when:
+    - inventory_hostname in groups['backup_servers']
+    - item.stdout is defined
+
+- name: Set ownership on backup server known_hosts
+  file:
+    path: /home/{{ pgbackrest_user }}/.ssh/known_hosts
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0644'
+  when: inventory_hostname in groups['backup_servers']
+
+- name: Scan backup server host key
+  command: ssh-keyscan -H {{ groups['backup_servers'][0] }}
+  when: inventory_hostname in groups['postgres_cluster']
+  register: backup_host_key
+  changed_when: false
+
+- name: Add backup server host key to PostgreSQL nodes known_hosts
+  known_hosts:
+    name: "{{ groups['backup_servers'][0] }}"
+    key: "{{ backup_host_key.stdout }}"
+    path: /var/lib/postgresql/.ssh/known_hosts
+    state: present
+  when: inventory_hostname in groups['postgres_cluster']
+
+- name: Set ownership on PostgreSQL nodes known_hosts
+  file:
+    path: /var/lib/postgresql/.ssh/known_hosts
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0644'
+  when: inventory_hostname in groups['postgres_cluster']

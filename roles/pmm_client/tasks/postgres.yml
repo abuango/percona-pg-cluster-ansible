@@ -1,0 +1,30 @@
+---
+# PostgreSQL Monitoring Setup for PMM
+# ====================================
+
+- name: Check if PostgreSQL service is already added to PMM
+  command: pmm-admin list
+  register: pmm_services
+  changed_when: false
+
+- name: Add PostgreSQL service to PMM
+  command: >
+    pmm-admin add postgresql
+    --username={{ pmm_postgres_user }}
+    --password={{ pmm_postgres_password }}
+    --host={{ private_ip | default(ansible_host) }}
+    --port={{ postgresql_port }}
+    --query-source={{ pmm_postgres_extension }}
+    --service-name={{ inventory_hostname }}-postgresql
+  register: pmm_pg_add
+  when:
+    - "inventory_hostname + '-postgresql' not in pmm_services.stdout"
+  no_log: true
+  failed_when:
+    - pmm_pg_add.rc != 0
+    - "'already exists' not in (pmm_pg_add.stderr | default(''))"
+
+- name: Display PostgreSQL monitoring status
+  debug:
+    msg: "PostgreSQL monitoring configured for {{ inventory_hostname }}"
+  when: pmm_pg_add.changed | default(false)

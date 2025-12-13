@@ -1,0 +1,22 @@
+[Unit]
+Description=PgBouncer connection pooler for PostgreSQL
+Documentation=https://www.pgbouncer.org/
+After=network.target patroni.service
+Wants=patroni.service
+
+[Service]
+Type=forking
+User={{ pgbouncer_user }}
+Group={{ pgbouncer_group }}
+ExecStart=/usr/sbin/pgbouncer -d {{ pgbouncer_config_dir }}/pgbouncer.ini
+ExecReload=/bin/kill -HUP $MAINPID
+PIDFile={{ pgbouncer_run_dir }}/pgbouncer.pid
+Restart=on-failure
+RestartSec=5
+
+# Resource limits
+MemoryMax={{ pgbouncer_memory_limit | default('512M') }}
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

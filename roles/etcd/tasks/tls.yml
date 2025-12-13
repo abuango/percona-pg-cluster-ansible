@@ -1,0 +1,131 @@
+---
+# etcd TLS certificate generation and distribution
+
+- name: Check if CA certificate exists
+  stat:
+    path: "{{ etcd_tls_cert_path }}/ca.crt"
+  register: etcd_ca_cert
+  delegate_to: "{{ groups['etcd_cluster'][0] }}"
+  run_once: true
+
+- name: Generate CA private key
+  command: >
+    openssl genrsa -out {{ etcd_tls_cert_path }}/ca.key 4096
+  args:
+    creates: "{{ etcd_tls_cert_path }}/ca.key"
+  delegate_to: "{{ groups['etcd_cluster'][0] }}"
+  run_once: true
+  when: not etcd_ca_cert.stat.exists
+
+- name: Generate CA certificate
+  command: >
+    openssl req -x509 -new -nodes
+    -key {{ etcd_tls_cert_path }}/ca.key
+    -sha256 -days 3650
+    -out {{ etcd_tls_cert_path }}/ca.crt
+    -subj "/CN=etcd-ca/O={{ cluster_name }}"
+  args:
+    creates: "{{ etcd_tls_cert_path }}/ca.crt"
+  delegate_to: "{{ groups['etcd_cluster'][0] }}"
+  run_once: true
+  when: not etcd_ca_cert.stat.exists
+
+- name: Set CA key permissions
+  file:
+    path: "{{ etcd_tls_cert_path }}/ca.key"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0600'
+  delegate_to: "{{ groups['etcd_cluster'][0] }}"
+  run_once: true
+
+- name: Fetch CA certificate from first etcd node
+  fetch:
+    src: "{{ etcd_tls_cert_path }}/ca.crt"
+    dest: "/tmp/etcd-ca.crt"
+    flat: yes
+  delegate_to: "{{ groups['etcd_cluster'][0] }}"
+  run_once: true
+
+- name: Fetch CA key from first etcd node
+  fetch:
+    src: "{{ etcd_tls_cert_path }}/ca.key"
+    dest: "/tmp/etcd-ca.key"
+    flat: yes
+  delegate_to: "{{ groups['etcd_cluster'][0] }}"
+  run_once: true
+
+- name: Copy CA certificate to all etcd nodes
+  copy:
+    src: "/tmp/etcd-ca.crt"
+    dest: "{{ etcd_tls_cert_path }}/ca.crt"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0644'
+
+- name: Copy CA key to all etcd nodes
+  copy:
+    src: "/tmp/etcd-ca.key"
+    dest: "{{ etcd_tls_cert_path }}/ca.key"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0600'
+
+- name: Create OpenSSL config for node certificate
+  template:
+    src: etcd-openssl.cnf.j2
+    dest: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-openssl.cnf"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0644'
+
+- name: Generate node private key
+  command: >
+    openssl genrsa -out {{ etcd_tls_cert_path }}/{{ inventory_hostname }}.key 2048
+  args:
+    creates: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}.key"
+
+- name: Generate node CSR
+  command: >
+    openssl req -new
+    -key {{ etcd_tls_cert_path }}/{{ inventory_hostname }}.key
+    -out {{ etcd_tls_cert_path }}/{{ inventory_hostname }}.csr
+    -config {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-openssl.cnf
+  args:
+    creates: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}.csr"
+
+- name: Sign node certificate
+  command: >
+    openssl x509 -req
+    -in {{ etcd_tls_cert_path }}/{{ inventory_hostname }}.csr
+    -CA {{ etcd_tls_cert_path }}/ca.crt
+    -CAkey {{ etcd_tls_cert_path }}/ca.key
+    -CAcreateserial
+    -out {{ etcd_tls_cert_path }}/{{ inventory_hostname }}.crt
+    -days 365
+    -sha256
+    -extensions v3_req
+    -extfile {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-openssl.cnf
+  args:
+    creates: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}.crt"
+
+- name: Set certificate permissions
+  file:
+    path: "{{ item }}"
+    owner: "{{ etcd_user }}"
+    group: "{{ etcd_group }}"
+    mode: '0600'
+  loop:
+    - "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}.key"
+    - "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}.crt"
+
+- name: Clean up local temp files
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/tmp/etcd-ca.crt"
+    - "/tmp/etcd-ca.key"
+  delegate_to: localhost
+  run_once: true
+  become: no

@@ -1,0 +1,197 @@
+---
+# Check cluster status
+# Run with: ansible-playbook -i inventory/hosts.yml playbooks/cluster-status.yml
+
+- name: Set OS-specific paths
+  hosts: all
+  become: yes
+  gather_facts: yes
+  tasks:
+    - name: Set OS-specific PostgreSQL paths (Debian/Ubuntu)
+      set_fact:
+        postgresql_data_dir: "{{ postgresql_data_dir_debian }}"
+      when: ansible_os_family == "Debian"
+
+    - name: Set OS-specific PostgreSQL paths (RHEL)
+      set_fact:
+        postgresql_data_dir: "{{ postgresql_data_dir_rhel }}"
+      when: ansible_os_family == "RedHat"
+
+- name: Check PostgreSQL/Patroni cluster status
+  hosts: postgres_cluster[0]
+  become: yes
+  tasks:
+    - name: Get Patroni cluster status
+      command: patronictl -c /etc/patroni/patroni.yml list
+      become_user: postgres
+      register: patroni_status
+      changed_when: false
+
+    - name: Display Patroni cluster status
+      debug:
+        msg: "{{ patroni_status.stdout_lines }}"
+
+- name: Check etcd cluster health
+  hosts: postgres_cluster[0]
+  become: yes
+  tasks:
+    - name: Get etcd endpoint status
+      command: etcdctl --endpoints={{ etcd_endpoints }} -w table endpoint status
+      environment:
+        ETCDCTL_API: "3"
+        ETCDCTL_CACERT: "{{ etcd_tls_cert_path }}/ca.crt"
+        ETCDCTL_CERT: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.crt"
+        ETCDCTL_KEY: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.key"
+      register: etcd_status
+      changed_when: false
+      when: etcd_tls_enabled | default(true)
+
+    - name: Get etcd endpoint status (no TLS)
+      command: etcdctl --endpoints={{ etcd_endpoints }} -w table endpoint status
+      environment:
+        ETCDCTL_API: "3"
+      register: etcd_status
+      changed_when: false
+      when: not (etcd_tls_enabled | default(true))
+
+    - name: Display etcd status
+      debug:
+        msg: "{{ etcd_status.stdout_lines }}"
+
+    - name: Get etcd member list
+      command: etcdctl --endpoints={{ etcd_endpoints }} -w table member list
+      environment:
+        ETCDCTL_API: "3"
+        ETCDCTL_CACERT: "{{ etcd_tls_cert_path }}/ca.crt"
+        ETCDCTL_CERT: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.crt"
+        ETCDCTL_KEY: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.key"
+      register: etcd_members
+      changed_when: false
+      when: etcd_tls_enabled | default(true)
+
+    - name: Get etcd member list (no TLS)
+      command: etcdctl --endpoints={{ etcd_endpoints }} -w table member list
+      environment:
+        ETCDCTL_API: "3"
+      register: etcd_members
+      changed_when: false
+      when: not (etcd_tls_enabled | default(true))
+
+    - name: Display etcd members
+      debug:
+        msg: "{{ etcd_members.stdout_lines }}"
+
+- name: Check HAProxy status
+  hosts: haproxy_nodes
+  become: yes
+  tasks:
+    - name: Check HAProxy service
+      command: systemctl is-active haproxy
+      register: haproxy_active
+      changed_when: false
+      failed_when: false
+
+    - name: Check keepalived service
+      command: systemctl is-active keepalived
+      register: keepalived_active
+      changed_when: false
+      failed_when: false
+      when: use_keepalived | default(true)
+
+    - name: Check for VIP
+      shell: ip addr show | grep {{ virtual_ip }} || true
+      register: vip_check
+      changed_when: false
+      when: use_keepalived | default(true)
+
+    - name: Test health check endpoint
+      uri:
+        url: "http://127.0.0.1:{{ haproxy_health_check_port }}{{ haproxy_health_check_path }}"
+        method: GET
+        status_code: 200
+      register: health_check
+      ignore_errors: yes
+
+    - name: Display HAProxy node status (with keepalived)
+      debug:
+        msg: |
+          Host: {{ inventory_hostname }}
+          HAProxy: {{ haproxy_active.stdout }}
+          Keepalived: {{ keepalived_active.stdout | default('N/A') }}
+          Has VIP: {{ 'YES' if virtual_ip in (vip_check.stdout | default('')) else 'NO' }}
+          Health Check: {{ 'OK' if health_check.status | default(0) == 200 else 'FAILED' }}
+      when: use_keepalived | default(true)
+
+    - name: Display HAProxy node status (external LB mode)
+      debug:
+        msg: |
+          Host: {{ inventory_hostname }}
+          HAProxy: {{ haproxy_active.stdout }}
+          Health Check ({{ haproxy_health_check_port }}): {{ 'OK' if health_check.status | default(0) == 200 else 'FAILED' }}
+      when: not (use_keepalived | default(true))
+
+- name: Check pgBackRest status
+  hosts: backup_servers[0]
+  become: yes
+  become_user: postgres
+  tasks:
+    - name: Get pgBackRest info
+      command: pgbackrest --stanza={{ pgbackrest_stanza }} info
+      register: pgbackrest_info
+      changed_when: false
+      failed_when: false
+
+    - name: Display pgBackRest info
+      debug:
+        msg: "{{ pgbackrest_info.stdout_lines | default(['pgBackRest not configured']) }}"
+
+- name: Display connection information
+  hosts: localhost
+  gather_facts: no
+  tasks:
+    - name: Show connection details (keepalived mode)
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════
+          PostgreSQL HA Cluster Connection Information
+          ═══════════════════════════════════════════════════════════
+
+          Primary (Read-Write) - Standard PostgreSQL port:
+            psql -h {{ virtual_ip }} -p {{ haproxy_primary_port }} -U {{ postgresql_superuser }}
+
+          Replicas (Read-Only) - Load balanced:
+            psql -h {{ virtual_ip }} -p {{ haproxy_replica_port }} -U {{ postgresql_superuser }}
+
+          HAProxy Stats Dashboard:
+            http://{{ virtual_ip }}:{{ haproxy_stats_port }}
+            Username: {{ haproxy_stats_user }}
+
+          ═══════════════════════════════════════════════════════════
+      when: use_keepalived | default(true)
+
+    - name: Show connection details (external LB mode)
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════
+          PostgreSQL HA Cluster Connection Information
+          ═══════════════════════════════════════════════════════════
+
+          External Load Balancer: {{ external_lb_address }}
+
+          Primary (Read-Write):
+            psql -h {{ external_lb_address }} -p {{ haproxy_primary_port }} -U {{ postgresql_superuser }}
+
+          Replicas (Read-Only):
+            psql -h {{ external_lb_address }} -p {{ haproxy_replica_port }} -U {{ postgresql_superuser }}
+
+          HAProxy Stats (per node):
+          {% for host in groups['haproxy_nodes'] %}
+            http://{{ hostvars[host]['ansible_host'] }}:{{ haproxy_stats_port }}
+          {% endfor %}
+            Username: {{ haproxy_stats_user }}
+
+          Health Check Endpoint (for external LB):
+            http://<haproxy-ip>:{{ haproxy_health_check_port }}{{ haproxy_health_check_path }}
+
+          ═══════════════════════════════════════════════════════════
+      when: not (use_keepalived | default(true))

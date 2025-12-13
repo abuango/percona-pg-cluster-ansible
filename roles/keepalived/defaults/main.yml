@@ -1,0 +1,9 @@
+---
+# Keepalived defaults
+
+keepalived_config_file: /etc/keepalived/keepalived.conf
+keepalived_script_dir: /usr/local/bin
+keepalived_vrrp_interface: "{{ virtual_ip_interface }}"
+keepalived_vrrp_id: 51  # Virtual router ID (1-255), must be unique on the network segment
+keepalived_check_interval: 2
+keepalived_check_weight: 2

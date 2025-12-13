@@ -1,0 +1,53 @@
+---
+# PostgreSQL User Management Defaults
+
+# Connection settings (uses leader node via HAProxy or direct)
+pg_host: "{{ groups['postgres_cluster'][0] }}"
+pg_port: 5432
+pg_login_user: postgres
+pg_login_password: "{{ postgresql_superuser_password }}"
+
+# Default settings for new users
+pg_user_default_encrypted: true
+pg_user_default_login: true
+pg_user_default_createdb: false
+pg_user_default_createrole: false
+pg_user_default_superuser: false
+pg_user_default_replication: false
+pg_user_default_conn_limit: -1
+
+# Default database settings
+pg_db_default_encoding: "UTF8"
+pg_db_default_lc_collate: "en_US.UTF-8"
+pg_db_default_lc_ctype: "en_US.UTF-8"
+pg_db_default_template: "template0"
+
+# Users to manage (override in playbook or vars file)
+# Example:
+# pg_users:
+#   - name: app_user
+#     password: "secure_password"
+#     state: present
+#     databases:
+#       - name: app_db
+#         privileges: ALL
+#       - name: shared_db
+#         privileges: SELECT,INSERT,UPDATE
+#
+# pg_databases:
+#   - name: app_db
+#     owner: app_user
+#     state: present
+#
+# pg_privileges:
+#   - user: app_user
+#     database: app_db
+#     schema: public
+#     type: table
+#     objs: ALL_IN_SCHEMA
+#     privs: SELECT,INSERT,UPDATE,DELETE
+
+pg_users: []
+pg_databases: []
+pg_privileges: []
+pg_role_memberships: []

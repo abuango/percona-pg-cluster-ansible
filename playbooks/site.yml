@@ -1,0 +1,346 @@
+---
+# Main playbook to deploy complete Percona PostgreSQL HA cluster
+# Run with: ansible-playbook -i inventory/hosts.yml playbooks/site.yml
+#
+# Prerequisites:
+#   1. All hosts accessible via SSH with sudo
+#   2. Update inventory/hosts.yml with your server IPs
+#   3. Update group_vars/all.yml with your configuration (especially passwords!)
+#   4. Run: ansible-galaxy install -r requirements.yml
+
+- name: Deploy Percona PostgreSQL HA Cluster
+  hosts: all
+  become: yes
+  gather_facts: yes
+
+  pre_tasks:
+    - name: Verify Ansible version
+      assert:
+        that: ansible_version.full is version('2.9', '>=')
+        msg: "Ansible 2.9 or higher is required"
+
+    - name: Set OS-specific PostgreSQL paths (Debian/Ubuntu)
+      set_fact:
+        postgresql_data_dir: "{{ postgresql_data_dir_debian }}"
+        postgresql_bin_dir: "{{ postgresql_bin_dir_debian }}"
+        postgresql_config_dir: "{{ postgresql_config_dir_debian }}"
+      when: ansible_os_family == "Debian"
+
+    - name: Set OS-specific PostgreSQL paths (RHEL)
+      set_fact:
+        postgresql_data_dir: "{{ postgresql_data_dir_rhel }}"
+        postgresql_bin_dir: "{{ postgresql_bin_dir_rhel }}"
+        postgresql_config_dir: "{{ postgresql_config_dir_rhel }}"
+      when: ansible_os_family == "RedHat"
+
+    - name: Set connection endpoint
+      set_fact:
+        cluster_endpoint: "{{ virtual_ip if use_keepalived | default(true) else external_lb_address }}"
+
+    - name: Display deployment information
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          Deploying Percona PostgreSQL {{ postgresql_version }} HA Cluster
+          ═══════════════════════════════════════════════════════════════
+          Cluster name: {{ cluster_name }}
+
+          Infrastructure:
+            etcd nodes:       {{ groups['etcd_cluster'] | join(', ') }}
+            PostgreSQL nodes: {{ groups['postgres_cluster'] | join(', ') }}
+            HAProxy nodes:    {{ groups['haproxy_nodes'] | join(', ') }}
+            Backup server:    {{ groups['backup_servers'] | join(', ') }}
+          {% if pmm_enabled | default(false) %}
+            Monitoring:       {{ groups['monitoring_servers'] | default([]) | join(', ') }}
+          {% endif %}
+
+          Security:
+            etcd TLS:     {{ 'Enabled' if etcd_tls_enabled | default(true) else 'Disabled' }}
+            Patroni TLS:  {{ 'Enabled' if patroni_tls_enabled | default(true) else 'Disabled' }}
+
+          Monitoring:
+            PMM:          {{ 'Enabled' if pmm_enabled | default(false) else 'Disabled' }}
+
+          Load Balancing: {{ 'Keepalived VIP' if use_keepalived | default(true) else 'External Load Balancer' }}
+          {% if use_keepalived | default(true) %}
+          Virtual IP: {{ virtual_ip }}
+          {% else %}
+          External LB: {{ external_lb_address }}
+          Health Check: http://<haproxy>:{{ haproxy_health_check_port }}{{ haproxy_health_check_path }}
+          {% endif %}
+
+          Ports:
+            Primary (R/W): {{ haproxy_primary_port }}
+            Replica (R/O): {{ haproxy_replica_port }}
+            PgBouncer:     {{ pgbouncer_port if pgbouncer_enabled | default(false) else 'Disabled' }}
+
+          OS Family: {{ ansible_os_family }}
+          ═══════════════════════════════════════════════════════════════
+
+- name: Apply common configuration to all nodes
+  hosts: all
+  become: yes
+  roles:
+    - common
+  tags:
+    - common
+
+# Deploy etcd on DEDICATED etcd nodes (not PostgreSQL nodes)
+# NOTE: etcd nodes must be deployed in PARALLEL so they can form a cluster together
+- name: Deploy etcd cluster
+  hosts: etcd_cluster
+  become: yes
+  # No serial - deploy all etcd nodes simultaneously so they can discover each other
+  roles:
+    - etcd
+  tags:
+    - etcd
+
+- name: Verify etcd cluster health
+  hosts: etcd_cluster[0]
+  become: yes
+  tasks:
+    - name: Wait for etcd cluster to stabilize
+      pause:
+        seconds: 10
+
+    - name: Check etcd cluster health
+      command: >
+        etcdctl endpoint health --cluster
+      environment:
+        ETCDCTL_API: "3"
+        ETCDCTL_ENDPOINTS: "{{ etcd_endpoints_url }}"
+        ETCDCTL_CACERT: "{{ etcd_tls_cert_path }}/ca.crt"
+        ETCDCTL_CERT: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}.crt"
+        ETCDCTL_KEY: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}.key"
+      register: etcd_cluster_health
+      changed_when: false
+      when: etcd_tls_enabled | default(true)
+
+    - name: Display etcd cluster health
+      debug:
+        var: etcd_cluster_health.stdout_lines
+      when: etcd_tls_enabled | default(true)
+  tags:
+    - etcd
+
+- name: Deploy Patroni/PostgreSQL cluster
+  hosts: postgres_cluster
+  become: yes
+  serial: 1  # Deploy one at a time for proper cluster bootstrap
+  roles:
+    - patroni
+  tags:
+    - patroni
+    - postgresql
+
+- name: Deploy PgBouncer connection pooler
+  hosts: postgres_cluster
+  become: yes
+  tasks:
+    - name: Include pgbouncer role
+      include_role:
+        name: pgbouncer
+      when: pgbouncer_enabled | default(false)
+  tags:
+    - pgbouncer
+
+- name: Deploy pgBackRest on PostgreSQL and backup nodes
+  hosts: postgres_cluster:backup_servers
+  become: yes
+  roles:
+    - pgbackrest
+  tags:
+    - pgbackrest
+    - backup
+
+- name: Initialize pgBackRest stanza
+  hosts: backup_servers[0]
+  become: yes
+  become_user: postgres
+  tasks:
+    - name: Wait for PostgreSQL cluster to be ready
+      wait_for:
+        port: "{{ postgresql_port }}"
+        host: "{{ hostvars[groups['postgres_cluster'][0]]['private_ip'] | default(hostvars[groups['postgres_cluster'][0]]['ansible_host']) }}"
+        delay: 5
+        timeout: 60
+
+    - name: Create pgBackRest stanza
+      command: pgbackrest --stanza={{ pgbackrest_stanza }} stanza-create
+      register: stanza_result
+      changed_when: "'already exists' not in stanza_result.stderr"
+      failed_when: stanza_result.rc != 0 and 'already exists' not in stanza_result.stderr
+      ignore_errors: yes
+
+    - name: Verify stanza configuration
+      command: pgbackrest --stanza={{ pgbackrest_stanza }} check
+      register: stanza_check
+      changed_when: false
+      ignore_errors: yes
+
+    - name: Display stanza status
+      debug:
+        msg: "pgBackRest stanza: {{ 'OK' if stanza_check.rc == 0 else 'Needs attention' }}"
+  tags:
+    - pgbackrest
+    - backup
+
+- name: Deploy HAProxy load balancers
+  hosts: haproxy_nodes
+  become: yes
+  roles:
+    - haproxy
+  tags:
+    - haproxy
+
+- name: Deploy keepalived for VIP failover
+  hosts: haproxy_nodes
+  become: yes
+  tasks:
+    - name: Include keepalived role
+      include_role:
+        name: keepalived
+      when: use_keepalived | default(true)
+  tags:
+    - keepalived
+    - vip
+
+# PMM Monitoring deployment (if enabled)
+- name: Deploy PMM Server
+  hosts: monitoring_servers
+  become: yes
+  tasks:
+    - name: Include common role for monitoring servers
+      include_role:
+        name: common
+      when: pmm_enabled | default(false)
+
+    - name: Include pmm_server role
+      include_role:
+        name: pmm_server
+      when: pmm_enabled | default(false)
+  tags:
+    - pmm
+    - pmm_server
+
+- name: Setup PMM database user on PostgreSQL cluster
+  hosts: postgres_cluster[0]
+  become: yes
+  tasks:
+    - name: Include PMM user setup tasks
+      include_role:
+        name: patroni
+        tasks_from: pmm-user.yml
+      when: pmm_enabled | default(false)
+  tags:
+    - pmm
+    - pmm_user
+
+- name: Deploy PMM Clients on all nodes
+  hosts: etcd_cluster:postgres_cluster:haproxy_nodes:backup_servers
+  become: yes
+  tasks:
+    - name: Include pmm_client role
+      include_role:
+        name: pmm_client
+      when: pmm_enabled | default(false)
+  tags:
+    - pmm
+    - pmm_client
+
+- name: Post-deployment validation
+  hosts: postgres_cluster[0]
+  become: yes
+  tasks:
+    - name: Set connection endpoint
+      set_fact:
+        cluster_endpoint: "{{ virtual_ip if use_keepalived | default(true) else external_lb_address }}"
+
+    - name: Check Patroni cluster status
+      command: patronictl -c /etc/patroni/patroni.yml list
+      become_user: postgres
+      register: cluster_status
+      changed_when: false
+
+    - name: Display cluster status
+      debug:
+        var: cluster_status.stdout_lines
+
+    - name: Display connection info (with keepalived)
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════
+          Cluster deployment complete!
+          ═══════════════════════════════════════════════════════════
+
+          CONNECT TO DATABASE:
+
+          Primary (read-write):
+            psql -h {{ virtual_ip }} -p {{ haproxy_primary_port }} -U {{ postgresql_superuser }}
+
+          Replicas (read-only, load balanced):
+            psql -h {{ virtual_ip }} -p {{ haproxy_replica_port }} -U {{ postgresql_superuser }}
+
+          {% if pgbouncer_enabled | default(false) %}
+          Via PgBouncer (connection pooled):
+            psql -h {{ virtual_ip }} -p {{ pgbouncer_port }} -U {{ postgresql_superuser }}
+          {% endif %}
+
+          MONITORING:
+
+          HAProxy stats:
+            http://{{ virtual_ip }}:{{ haproxy_stats_port }}
+            Username: {{ haproxy_stats_user }}
+
+          Patroni cluster status:
+            patronictl -c /etc/patroni/patroni.yml list
+
+          IMPORTANT NOTES:
+          - Change all default passwords before production use!
+          - Configure app_subnets in group_vars/all.yml to restrict access
+          - Schedule regular backups: ansible-playbook playbooks/backup.yml
+          - Verify backups: ansible-playbook playbooks/verify-backup.yml
+
+          ═══════════════════════════════════════════════════════════
+      when: use_keepalived | default(true)
+
+    - name: Display connection info (with external LB)
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════
+          Cluster deployment complete!
+          ═══════════════════════════════════════════════════════════
+
+          CONFIGURE YOUR EXTERNAL LOAD BALANCER:
+
+          Target Group 1 - Primary (read-write):
+            Port: {{ haproxy_primary_port }}
+          {% for host in groups['haproxy_nodes'] %}
+            - {{ hostvars[host]['ansible_host'] }}:{{ haproxy_primary_port }}
+          {% endfor %}
+
+          Target Group 2 - Replicas (read-only):
+            Port: {{ haproxy_replica_port }}
+          {% for host in groups['haproxy_nodes'] %}
+            - {{ hostvars[host]['ansible_host'] }}:{{ haproxy_replica_port }}
+          {% endfor %}
+
+          Health Check:
+            Protocol: HTTP
+            Port: {{ haproxy_health_check_port }}
+            Path: {{ haproxy_health_check_path }}
+
+          Once configured, connect via:
+            psql -h {{ external_lb_address }} -p {{ haproxy_primary_port }} -U {{ postgresql_superuser }}
+
+          HAProxy stats (per node):
+          {% for host in groups['haproxy_nodes'] %}
+            http://{{ hostvars[host]['ansible_host'] }}:{{ haproxy_stats_port }}
+          {% endfor %}
+            Username: {{ haproxy_stats_user }}
+
+          ═══════════════════════════════════════════════════════════
+      when: not (use_keepalived | default(true))
+  tags:
+    - validate

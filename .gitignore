@@ -1,0 +1,67 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Ansible
+*.retry
+.ansible/
+ansible.log
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pip-cache/
+venv/
+.venv/
+env/
+
+# SSH keys (never commit these!)
+*.pem
+*.key
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+
+# Certificates (generated during deployment)
+*.crt
+*.csr
+ca.key
+
+# Cloud credentials
+*-key.json
+credentials.json
+.aws/
+.gcloud/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.bak
+
+# Terraform state (if using Terraform for infrastructure)
+*.tfstate
+*.tfstate.*
+.terraform/
+
+# Vault files (encrypted files are OK, but be careful)
+# vault_password
+# .vault_pass

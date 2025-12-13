@@ -1,0 +1,174 @@
+---
+# pgBackRest installation and configuration
+
+- name: Set OS-specific PostgreSQL paths (Debian/Ubuntu)
+  set_fact:
+    postgresql_data_dir: "{{ postgresql_data_dir_debian }}"
+  when: ansible_os_family == "Debian"
+
+- name: Set OS-specific PostgreSQL paths (RHEL)
+  set_fact:
+    postgresql_data_dir: "{{ postgresql_data_dir_rhel }}"
+  when: ansible_os_family == "RedHat"
+
+- name: Install pgBackRest (Debian/Ubuntu)
+  apt:
+    name: percona-pgbackrest
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Install pgBackRest (RHEL)
+  yum:
+    name: percona-pgbackrest
+    state: present
+  when: ansible_os_family == "RedHat"
+
+- name: Ensure postgres group exists
+  group:
+    name: "{{ pgbackrest_group }}"
+    state: present
+
+# Only create user on backup servers - PostgreSQL nodes already have postgres user
+- name: Ensure postgres user exists on backup server
+  user:
+    name: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    shell: /bin/bash
+    home: /home/postgres
+    createhome: yes
+    state: present
+  when: inventory_hostname in groups['backup_servers']
+
+- name: Create pgBackRest config directory
+  file:
+    path: /etc/pgbackrest
+    state: directory
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0750'
+
+- name: Create pgBackRest repository directory
+  file:
+    path: "{{ pgbackrest_repo_path }}"
+    state: directory
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0750'
+
+- name: Create pgBackRest log directory
+  file:
+    path: "{{ pgbackrest_log_path }}"
+    state: directory
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0750'
+
+- name: Create pgBackRest spool directory
+  file:
+    path: /var/spool/pgbackrest
+    state: directory
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0750'
+
+- name: Create pgBackRest TLS certificate directory
+  file:
+    path: "{{ pgbackrest_tls_cert_path }}"
+    state: directory
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0700'
+  when: pgbackrest_protocol | default('ssh') == 'tls'
+
+- name: Include TLS certificate tasks
+  include_tasks: tls.yml
+  when: pgbackrest_protocol | default('ssh') == 'tls'
+
+- name: Include SSH key setup tasks
+  include_tasks: ssh.yml
+  when: pgbackrest_protocol | default('ssh') == 'ssh'
+
+- name: Configure pgBackRest on PostgreSQL nodes
+  template:
+    src: pgbackrest-pg.conf.j2
+    dest: "{{ pgbackrest_config_file }}"
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0640'
+  when: inventory_hostname in groups['postgres_cluster']
+
+- name: Configure pgBackRest on backup server
+  template:
+    src: pgbackrest-repo.conf.j2
+    dest: "{{ pgbackrest_config_file }}"
+    owner: "{{ pgbackrest_user }}"
+    group: "{{ pgbackrest_group }}"
+    mode: '0640'
+  when: inventory_hostname in groups['backup_servers']
+  notify: restart pgbackrest
+
+# TLS mode: Create and start pgBackRest server services
+- name: Create pgBackRest systemd service on backup server
+  template:
+    src: pgbackrest.service.j2
+    dest: /etc/systemd/system/pgbackrest.service
+    owner: root
+    group: root
+    mode: '0644'
+  when:
+    - pgbackrest_protocol | default('ssh') == 'tls'
+    - inventory_hostname in groups['backup_servers']
+
+- name: Create pgBackRest systemd service on PostgreSQL nodes
+  template:
+    src: pgbackrest-pg.service.j2
+    dest: /etc/systemd/system/pgbackrest.service
+    owner: root
+    group: root
+    mode: '0644'
+  when:
+    - pgbackrest_protocol | default('ssh') == 'tls'
+    - inventory_hostname in groups['postgres_cluster']
+
+- name: Reload systemd
+  systemd:
+    daemon_reload: yes
+  when: pgbackrest_protocol | default('ssh') == 'tls'
+
+- name: Enable and start pgBackRest service on backup server
+  systemd:
+    name: pgbackrest
+    state: started
+    enabled: yes
+  when:
+    - pgbackrest_protocol | default('ssh') == 'tls'
+    - inventory_hostname in groups['backup_servers']
+
+- name: Enable and start pgBackRest TLS server on PostgreSQL nodes
+  systemd:
+    name: pgbackrest
+    state: started
+    enabled: yes
+  when:
+    - pgbackrest_protocol | default('ssh') == 'tls'
+    - inventory_hostname in groups['postgres_cluster']
+
+- name: Wait for pgBackRest server to be ready on backup server
+  wait_for:
+    port: "{{ pgbackrest_tls_port }}"
+    host: "{{ private_ip | default(ansible_host) }}"
+    delay: 5
+    timeout: 60
+  when:
+    - pgbackrest_protocol | default('ssh') == 'tls'
+    - inventory_hostname in groups['backup_servers']
+
+- name: Wait for pgBackRest TLS server to be ready on PostgreSQL nodes
+  wait_for:
+    port: "{{ pgbackrest_tls_port }}"
+    host: "{{ private_ip | default(ansible_host) }}"
+    delay: 2
+    timeout: 30
+  when:
+    - pgbackrest_protocol | default('ssh') == 'tls'
+    - inventory_hostname in groups['postgres_cluster']

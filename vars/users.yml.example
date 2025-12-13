@@ -1,0 +1,218 @@
+---
+# PostgreSQL User Management Configuration Example
+# =================================================
+#
+# Copy this file to vars/users.yml and customize for your environment.
+# Then run: ansible-playbook -i inventory/hosts.yml playbooks/manage-users.yml -e @vars/users.yml
+#
+# SECURITY NOTE: Store passwords securely!
+# Options:
+#   1. Use Ansible Vault: ansible-vault encrypt vars/users.yml
+#   2. Use environment variables: password: "{{ lookup('env', 'APP_USER_PASSWORD') }}"
+#   3. Use external secrets manager
+
+# ===========================================
+# DATABASES
+# ===========================================
+# Create databases first, then users, then privileges
+
+pg_databases:
+  # Simple database
+  - name: app_production
+    owner: app_user
+    comment: "Production application database"
+
+  # Database with custom settings
+  - name: analytics
+    owner: analytics_user
+    encoding: UTF8
+    lc_collate: en_US.UTF-8
+    lc_ctype: en_US.UTF-8
+    template: template0
+    conn_limit: 50
+    comment: "Analytics and reporting database"
+    # Create additional schemas
+    schemas:
+      - name: reporting
+        owner: analytics_user
+      - name: staging
+        owner: analytics_user
+
+  # Database to be deleted
+  # - name: old_database
+  #   state: absent
+
+# ===========================================
+# USERS
+# ===========================================
+
+pg_users:
+  # Application user - standard app access
+  - name: app_user
+    password: "{{ lookup('env', 'APP_USER_PASSWORD') | default('CHANGE_ME_app_password', true) }}"
+    comment: "Application service account"
+    # Optional attributes (defaults shown)
+    # login: true
+    # createdb: false
+    # createrole: false
+    # superuser: false
+    # replication: false
+    # conn_limit: -1  # unlimited
+
+  # Read-only user for reporting
+  - name: readonly_user
+    password: "{{ lookup('env', 'READONLY_USER_PASSWORD') | default('CHANGE_ME_readonly_password', true) }}"
+    comment: "Read-only access for reporting"
+
+  # Analytics user with createdb permission
+  - name: analytics_user
+    password: "{{ lookup('env', 'ANALYTICS_USER_PASSWORD') | default('CHANGE_ME_analytics_password', true) }}"
+    createdb: true
+    comment: "Analytics team user"
+
+  # Replication user (for external replicas)
+  - name: replication_external
+    password: "{{ lookup('env', 'EXTERNAL_REPL_PASSWORD') | default('CHANGE_ME_repl_password', true) }}"
+    replication: true
+    login: true
+    comment: "External replication user"
+
+  # User with explicit role attributes
+  - name: admin_user
+    password: "{{ lookup('env', 'ADMIN_USER_PASSWORD') | default('CHANGE_ME_admin_password', true) }}"
+    role_attr_flags: "LOGIN,CREATEDB,CREATEROLE"
+    comment: "Database administrator"
+
+  # User to be deleted
+  # - name: old_user
+  #   state: absent
+
+# ===========================================
+# PRIVILEGES
+# ===========================================
+# Grant specific permissions to users on databases/schemas/tables
+
+pg_privileges:
+  # Database-level privileges
+  - user: app_user
+    database: app_production
+    type: database
+    privs: CONNECT,TEMPORARY
+    # grant_option: true  # Allow user to grant these privs to others
+
+  - user: readonly_user
+    database: app_production
+    type: database
+    privs: CONNECT
+
+  # Schema-level privileges
+  - user: app_user
+    database: app_production
+    type: schema
+    schema: public
+    privs: USAGE,CREATE
+
+  - user: readonly_user
+    database: app_production
+    type: schema
+    schema: public
+    privs: USAGE
+
+  # Table-level privileges - all tables in schema
+  - user: app_user
+    database: app_production
+    type: table
+    schema: public
+    tables: ALL_IN_SCHEMA
+    privs: SELECT,INSERT,UPDATE,DELETE
+
+  - user: readonly_user
+    database: app_production
+    type: table
+    schema: public
+    tables: ALL_IN_SCHEMA
+    privs: SELECT
+
+  # Table-level privileges - specific tables
+  # - user: limited_user
+  #   database: app_production
+  #   type: table
+  #   schema: public
+  #   tables: users,orders,products
+  #   privs: SELECT
+
+  # Sequence privileges (needed for SERIAL/BIGSERIAL columns)
+  - user: app_user
+    database: app_production
+    type: sequence
+    schema: public
+    sequences: ALL_IN_SCHEMA
+    privs: USAGE,SELECT,UPDATE
+
+  # Default privileges for future tables (applied to new tables created by owner)
+  - user: readonly_user
+    database: app_production
+    type: default_tables
+    schema: public
+    privs: SELECT
+    # target_roles: app_user  # Apply when app_user creates new tables
+
+  - user: app_user
+    database: app_production
+    type: default_sequences
+    schema: public
+    privs: USAGE,SELECT,UPDATE
+
+  # Revoke privileges
+  # - user: old_user
+  #   database: app_production
+  #   type: table
+  #   schema: public
+  #   tables: ALL_IN_SCHEMA
+  #   privs: ALL
+  #   state: absent
+
+# ===========================================
+# ROLE MEMBERSHIPS
+# ===========================================
+# Add users to role groups
+
+pg_role_memberships:
+  # Add users to a group role
+  - groups:
+      - pg_read_all_data    # Built-in role (PostgreSQL 14+)
+    users:
+      - readonly_user
+    # state: present  # or 'absent' to remove
+
+  # Multiple memberships
+  # - groups:
+  #     - developers
+  #     - testers
+  #   users:
+  #     - dev_user1
+  #     - dev_user2
+
+# ===========================================
+# COMMON PRIVILEGE PATTERNS
+# ===========================================
+#
+# Read-only user:
+#   - database: CONNECT
+#   - schema: USAGE
+#   - table: SELECT on ALL_IN_SCHEMA
+#   - default_tables: SELECT (for future tables)
+#
+# Read-write user:
+#   - database: CONNECT,TEMPORARY
+#   - schema: USAGE,CREATE
+#   - table: SELECT,INSERT,UPDATE,DELETE on ALL_IN_SCHEMA
+#   - sequence: USAGE,SELECT,UPDATE on ALL_IN_SCHEMA
+#   - default_tables: SELECT,INSERT,UPDATE,DELETE
+#   - default_sequences: USAGE,SELECT,UPDATE
+#
+# Full access (owner):
+#   - database: ALL
+#   - schema: ALL
+#   - table: ALL on ALL_IN_SCHEMA
+#   - sequence: ALL on ALL_IN_SCHEMA

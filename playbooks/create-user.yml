@@ -1,0 +1,127 @@
+---
+# Quick Playbook to Create a PostgreSQL User
+#
+# Usage:
+#   ansible-playbook -i inventory/hosts.yml playbooks/create-user.yml \
+#     -e "username=myapp" \
+#     -e "password=secretpass123" \
+#     -e "database=myapp_db"
+#
+# Optional parameters:
+#   -e "createdb=true"        # Allow user to create databases
+#   -e "superuser=true"       # Make user a superuser (dangerous!)
+#   -e "replication=true"     # Allow user to do replication
+#   -e "conn_limit=10"        # Limit connections
+#
+# Create user without database:
+#   ansible-playbook -i inventory/hosts.yml playbooks/create-user.yml \
+#     -e "username=readonly_user" \
+#     -e "password=secret"
+
+- name: Create PostgreSQL User
+  hosts: postgres_cluster[0]
+  become: true
+  gather_facts: false
+
+  vars_files:
+    - ../group_vars/all/credentials.yml
+
+  vars:
+    # Required
+    username: ""
+    password: ""
+    # Optional
+    database: ""
+    createdb: false
+    superuser: false
+    replication: false
+    conn_limit: -1
+
+  pre_tasks:
+    - name: Validate required parameters
+      fail:
+        msg: "Required parameter '{{ item }}' is not set. Use -e '{{ item }}=value'"
+      when: vars[item] == ""
+      loop:
+        - username
+        - password
+
+    - name: Find PostgreSQL leader
+      shell: |
+        patronictl -c /etc/patroni/patroni.yml list -f json | jq -r '.[] | select(.Role == "Leader") | .Member'
+      register: leader_check
+      changed_when: false
+
+    - name: Set leader host
+      set_fact:
+        pg_host: "{{ leader_check.stdout | trim }}"
+
+  tasks:
+    - name: Create PostgreSQL user
+      postgresql_user:
+        login_host: "{{ pg_host }}"
+        login_port: 5432
+        login_user: postgres
+        login_password: "{{ postgresql_superuser_password }}"
+        name: "{{ username }}"
+        password: "{{ password }}"
+        encrypted: true
+        state: present
+        role_attr_flags: >-
+          LOGIN,
+          {{ 'CREATEDB' if createdb | bool else 'NOCREATEDB' }},
+          {{ 'SUPERUSER' if superuser | bool else 'NOSUPERUSER' }},
+          {{ 'REPLICATION' if replication | bool else 'NOREPLICATION' }}
+        conn_limit: "{{ conn_limit }}"
+      no_log: true
+
+    - name: Create database for user
+      postgresql_db:
+        login_host: "{{ pg_host }}"
+        login_port: 5432
+        login_user: postgres
+        login_password: "{{ postgresql_superuser_password }}"
+        name: "{{ database }}"
+        owner: "{{ username }}"
+        encoding: UTF8
+        template: template0
+        state: present
+      when: database != ""
+
+    - name: Grant all privileges on database to user
+      postgresql_privs:
+        login_host: "{{ pg_host }}"
+        login_port: 5432
+        login_user: postgres
+        login_password: "{{ postgresql_superuser_password }}"
+        database: "{{ database }}"
+        roles: "{{ username }}"
+        type: database
+        privs: ALL
+        state: present
+      when: database != ""
+
+    - name: Grant schema usage
+      postgresql_privs:
+        login_host: "{{ pg_host }}"
+        login_port: 5432
+        login_user: postgres
+        login_password: "{{ postgresql_superuser_password }}"
+        database: "{{ database }}"
+        roles: "{{ username }}"
+        type: schema
+        objs: public
+        privs: ALL
+        state: present
+      when: database != ""
+
+    - name: Display connection info
+      debug:
+        msg: |
+          User '{{ username }}' created successfully!
+
+          Connection string:
+            postgresql://{{ username }}:<password>@{{ external_lb_address | default(pg_host) }}:5432/{{ database | default('postgres') }}
+
+          psql command:
+            PGPASSWORD='<password>' psql -h {{ external_lb_address | default(pg_host) }} -U {{ username }} -d {{ database | default('postgres') }}

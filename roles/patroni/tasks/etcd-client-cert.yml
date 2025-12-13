@@ -1,0 +1,135 @@
+---
+# Generate etcd client certificate for Patroni to connect to etcd with TLS
+
+# Validate existing client certificate was signed by current CA
+- name: Check if client certificate exists
+  stat:
+    path: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.crt"
+  register: client_cert_stat
+
+- name: Get CA certificate fingerprint
+  command: openssl x509 -in {{ etcd_tls_cert_path }}/ca.crt -noout -fingerprint -sha256
+  register: ca_fingerprint
+  changed_when: false
+
+- name: Get client certificate issuer fingerprint
+  command: >
+    openssl x509 -in {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.crt
+    -noout -issuer_hash
+  register: client_issuer_hash
+  changed_when: false
+  when: client_cert_stat.stat.exists
+
+- name: Get CA subject hash
+  command: openssl x509 -in {{ etcd_tls_cert_path }}/ca.crt -noout -subject_hash
+  register: ca_subject_hash
+  changed_when: false
+  when: client_cert_stat.stat.exists
+
+- name: Remove stale client certificate (signed by old CA)
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.crt"
+    - "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.csr"
+  when:
+    - client_cert_stat.stat.exists
+    - client_issuer_hash.stdout != ca_subject_hash.stdout
+
+- name: Fetch etcd CA key from etcd cluster
+  fetch:
+    src: "{{ etcd_tls_cert_path }}/ca.key"
+    dest: "/tmp/etcd-ca-for-patroni.key"
+    flat: yes
+  delegate_to: "{{ groups['etcd_cluster'][0] }}"
+  run_once: true
+
+- name: Copy etcd CA key temporarily
+  copy:
+    src: "/tmp/etcd-ca-for-patroni.key"
+    dest: "{{ etcd_tls_cert_path }}/ca.key"
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0600'
+
+- name: Create OpenSSL config for etcd client certificate
+  copy:
+    content: |
+      [req]
+      req_extensions = v3_req
+      distinguished_name = req_distinguished_name
+      prompt = no
+
+      [req_distinguished_name]
+      CN = {{ inventory_hostname }}-patroni
+      O = {{ cluster_name }}
+
+      [v3_req]
+      keyUsage = critical, digitalSignature, keyEncipherment
+      extendedKeyUsage = clientAuth
+      subjectAltName = @alt_names
+
+      [alt_names]
+      DNS.1 = {{ inventory_hostname }}
+      IP.1 = {{ private_ip | default(ansible_host) }}
+      {% if private_ip is defined and private_ip != ansible_host %}
+      IP.2 = {{ ansible_host }}
+      {% endif %}
+    dest: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client-openssl.cnf"
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0644'
+
+- name: Generate etcd client private key
+  command: >
+    openssl genrsa -out {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.key 2048
+  args:
+    creates: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.key"
+
+- name: Generate etcd client CSR
+  command: >
+    openssl req -new
+    -key {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.key
+    -out {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.csr
+    -config {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client-openssl.cnf
+  args:
+    creates: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.csr"
+
+- name: Sign etcd client certificate
+  command: >
+    openssl x509 -req
+    -in {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.csr
+    -CA {{ etcd_tls_cert_path }}/ca.crt
+    -CAkey {{ etcd_tls_cert_path }}/ca.key
+    -CAcreateserial
+    -out {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.crt
+    -days 365
+    -sha256
+    -extensions v3_req
+    -extfile {{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client-openssl.cnf
+  args:
+    creates: "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.crt"
+
+- name: Set etcd client certificate permissions
+  file:
+    path: "{{ item }}"
+    owner: "{{ patroni_user }}"
+    group: "{{ patroni_group }}"
+    mode: '0600'
+  loop:
+    - "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.key"
+    - "{{ etcd_tls_cert_path }}/{{ inventory_hostname }}-client.crt"
+
+- name: Remove etcd CA key from PostgreSQL nodes
+  file:
+    path: "{{ etcd_tls_cert_path }}/ca.key"
+    state: absent
+
+- name: Clean up local etcd CA key
+  file:
+    path: "/tmp/etcd-ca-for-patroni.key"
+    state: absent
+  delegate_to: localhost
+  run_once: true
+  become: no

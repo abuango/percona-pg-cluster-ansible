@@ -1,0 +1,21 @@
+---
+# HAProxy defaults
+
+haproxy_config_file: /etc/haproxy/haproxy.cfg
+haproxy_socket: /run/haproxy/admin.sock
+haproxy_user: haproxy
+haproxy_group: haproxy
+
+# Connection settings
+haproxy_maxconn: 2000                     # Global max connections
+haproxy_server_maxconn: 100               # Per-server max connections
+haproxy_timeout_client: 30m
+haproxy_timeout_server: 30m
+haproxy_timeout_connect: 4s
+haproxy_timeout_queue: 30s                # Queue timeout during failover
+haproxy_retries: 3
+
+# Prometheus metrics endpoint for PMM monitoring
+# Set haproxy_prometheus_enabled: true in group_vars to enable
+haproxy_prometheus_enabled: false
+haproxy_prometheus_port: 8404

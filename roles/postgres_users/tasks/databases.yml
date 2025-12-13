@@ -1,0 +1,56 @@
+---
+# Database management tasks
+
+- name: Manage PostgreSQL databases
+  postgresql_db:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    name: "{{ item.name }}"
+    state: "{{ item.state | default('present') }}"
+    owner: "{{ item.owner | default(omit) }}"
+    encoding: "{{ item.encoding | default(pg_db_default_encoding) }}"
+    lc_collate: "{{ item.lc_collate | default(pg_db_default_lc_collate) }}"
+    lc_ctype: "{{ item.lc_ctype | default(pg_db_default_lc_ctype) }}"
+    template: "{{ item.template | default(pg_db_default_template) }}"
+    conn_limit: "{{ item.conn_limit | default(omit) }}"
+  loop: "{{ pg_databases }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.state | default('present') }})"
+  delegate_to: "{{ pg_host }}"
+  tags: [databases]
+
+- name: Set database comments
+  postgresql_query:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    db: postgres
+    query: "COMMENT ON DATABASE {{ item.name }} IS %s"
+    positional_args:
+      - "{{ item.comment }}"
+  loop: "{{ pg_databases | selectattr('comment', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  delegate_to: "{{ pg_host }}"
+  when: item.state | default('present') == 'present'
+  tags: [databases]
+
+- name: Create schemas in databases
+  postgresql_schema:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    db: "{{ item.0.name }}"
+    name: "{{ item.1.name }}"
+    owner: "{{ item.1.owner | default(item.0.owner) | default(omit) }}"
+    state: "{{ item.1.state | default('present') }}"
+  loop: "{{ pg_databases | subelements('schemas', skip_missing=True) }}"
+  loop_control:
+    label: "{{ item.0.name }}.{{ item.1.name }}"
+  delegate_to: "{{ pg_host }}"
+  when: item.0.state | default('present') == 'present'
+  tags: [databases, schemas]

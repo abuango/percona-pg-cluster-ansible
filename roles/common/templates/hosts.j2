@@ -1,0 +1,32 @@
+127.0.0.1   localhost localhost.localdomain
+::1         localhost localhost.localdomain ip6-localhost ip6-loopback
+
+# etcd Cluster Nodes
+{% for host in groups['etcd_cluster'] %}
+{{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}   {{ host }} {{ host }}.local
+{% endfor %}
+
+# PostgreSQL Cluster Nodes
+{% for host in groups['postgres_cluster'] %}
+{{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}   {{ host }} {{ host }}.local
+{% endfor %}
+
+# HAProxy Nodes
+{% for host in groups['haproxy_nodes'] %}
+{{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}   {{ host }} {{ host }}.local
+{% endfor %}
+
+# Backup Servers
+{% for host in groups['backup_servers'] %}
+{{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}   {{ host }} {{ host }}.local
+{% endfor %}
+
+# Monitoring Servers (PMM)
+{% for host in groups['monitoring_servers'] | default([]) %}
+{{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}   {{ host }} {{ host }}.local
+{% endfor %}
+
+# Virtual IP (if using keepalived)
+{% if use_keepalived | default(true) %}
+{{ virtual_ip }}   postgres-vip postgres-vip.local
+{% endif %}

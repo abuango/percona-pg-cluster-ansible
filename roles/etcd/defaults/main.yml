@@ -1,0 +1,27 @@
+---
+# etcd defaults
+
+etcd_data_dir: /var/lib/etcd
+etcd_config_dir: /etc/etcd
+etcd_user: etcd
+etcd_group: etcd
+
+# Cluster settings
+etcd_initial_cluster_state: new
+
+# Timing settings - 10:1 ratio recommended
+# For local network with low latency
+etcd_heartbeat_interval: 250              # 250ms heartbeat
+etcd_election_timeout: 2500               # 2.5 second election timeout (10:1 ratio)
+
+# For higher latency networks (WAN), use:
+# etcd_heartbeat_interval: 500
+# etcd_election_timeout: 5000
+
+# Snapshot settings
+etcd_snapshot_count: 10000                # Snapshot after this many transactions
+etcd_max_snapshots: 5
+etcd_max_wals: 5
+
+# Quota settings
+etcd_quota_backend_bytes: 8589934592      # 8GB max database size

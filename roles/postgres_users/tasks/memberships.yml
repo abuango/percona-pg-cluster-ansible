@@ -1,0 +1,17 @@
+---
+# Role membership management tasks
+
+- name: Manage role memberships
+  postgresql_membership:
+    login_host: "{{ pg_host }}"
+    login_port: "{{ pg_port }}"
+    login_user: "{{ pg_login_user }}"
+    login_password: "{{ pg_login_password }}"
+    groups: "{{ item.groups }}"
+    target_roles: "{{ item.users }}"
+    state: "{{ item.state | default('present') }}"
+  loop: "{{ pg_role_memberships }}"
+  loop_control:
+    label: "{{ item.users }} -> {{ item.groups }}"
+  delegate_to: "{{ pg_host }}"
+  tags: [memberships]

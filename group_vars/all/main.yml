@@ -1,0 +1,278 @@
+---
+# Percona PostgreSQL HA Cluster Configuration
+# ===========================================
+#
+# CREDENTIALS: All sensitive values are loaded from environment variables.
+# See group_vars/credentials.yml for credential mappings.
+# See .env.example for the list of required environment variables.
+#
+# For local development:
+#   cp .env.example .env
+#   # Edit .env with your values
+#   set -a; source .env; set +a
+#   ansible-playbook -i inventory/hosts.yml playbooks/site.yml
+#
+# For GitLab CI: Configure variables in Settings > CI/CD > Variables
+
+# PostgreSQL Version
+postgresql_version: 18
+
+# Cluster identification
+cluster_name: "postgres_ha_cluster"
+etcd_cluster_token: "PostgreSQL_HA_Cluster_1"
+
+# ===========================================
+# NETWORK CONFIGURATION
+# ===========================================
+
+# Private vs Public IP configuration
+# ------------------------------------
+# cluster_ip: Used for inter-node communication (etcd, patroni, replication, etc.)
+#   - Uses private_ip if defined in inventory, otherwise falls back to ansible_host
+#   - Set private_ip in inventory/hosts.yml for each host to use private networking
+#
+# ansible_host: Used for SSH access from control machine (your laptop)
+#   - Always uses the public IP defined in inventory
+#
+# This allows Ansible to connect via public IP while services communicate via private IP
+
+# Load balancing mode
+# Set use_keepalived to false when using an external load balancer (AWS NLB, GCP LB, etc.)
+use_keepalived: false
+
+# Virtual IP settings (only used when use_keepalived is true)
+virtual_ip: "203.0.113.1"                    # CHANGE_ME: Your VIP address
+virtual_ip_cidr: 24
+virtual_ip_interface: eth0                   # CHANGE_ME: Network interface for VIP
+
+# External load balancer settings (only used when use_keepalived is false)
+external_lb_address: "lb.example.com"  # CHANGE_ME: Your LB DNS/IP
+
+# Application network restrictions
+# IMPORTANT: Restrict database access to known application subnets
+# Format: CIDR notation, comma-separated for multiple subnets
+app_subnets:
+  - "10.0.0.0/8"                             # CHANGE_ME: Your application subnet(s)
+  - "172.16.0.0/12"                          # CHANGE_ME: Remove or adjust as needed
+# For public access (NOT RECOMMENDED): use "0.0.0.0/0"
+
+# ===========================================
+# POSTGRESQL SETTINGS
+# ===========================================
+
+postgresql_port: 5432
+
+# OS-specific paths (auto-detected, no changes needed)
+postgresql_data_dir_debian: "/var/lib/postgresql/{{ postgresql_version }}/main"
+postgresql_bin_dir_debian: "/usr/lib/postgresql/{{ postgresql_version }}/bin"
+postgresql_config_dir_debian: "/etc/postgresql/{{ postgresql_version }}/main"
+
+postgresql_data_dir_rhel: "/var/lib/pgsql/{{ postgresql_version }}/data"
+postgresql_bin_dir_rhel: "/usr/pgsql-{{ postgresql_version }}/bin"
+postgresql_config_dir_rhel: "/var/lib/pgsql/{{ postgresql_version }}/data"
+
+# Default paths (will be set dynamically based on OS)
+postgresql_data_dir: "{{ postgresql_data_dir_debian }}"
+postgresql_bin_dir: "{{ postgresql_bin_dir_debian }}"
+postgresql_config_dir: "{{ postgresql_config_dir_debian }}"
+
+# ===========================================
+# CREDENTIALS
+# ===========================================
+# All credentials are loaded from environment variables.
+# See group_vars/credentials.yml for mappings.
+# See .env.example for the complete list.
+#
+# Required environment variables:
+#   - PG_SUPERUSER_PASSWORD
+#   - PG_REPLICATION_PASSWORD
+#   - PATRONI_API_PASSWORD
+#   - HAPROXY_STATS_PASSWORD
+#   - KEEPALIVED_AUTH_PASS (max 8 chars)
+#   - ETCD_ROOT_PASSWORD
+#
+# The actual credential values are defined in credentials.yml
+# which uses Ansible's lookup('env', 'VAR_NAME') to read from environment.
+
+# ===========================================
+# ETCD SETTINGS
+# ===========================================
+
+etcd_client_port: 2379
+etcd_peer_port: 2380
+
+# etcd TLS settings (strongly recommended for production)
+etcd_tls_enabled: true
+etcd_tls_cert_path: /etc/etcd/ssl
+
+# etcd cluster members (auto-populated from etcd_cluster inventory group)
+# Uses private_ip for inter-node communication if defined, otherwise ansible_host
+etcd_initial_cluster: "{% for host in groups['etcd_cluster'] %}{{ hostvars[host]['etcd_name'] }}=https://{{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}:{{ etcd_peer_port }}{% if not loop.last %},{% endif %}{% endfor %}"
+
+# etcd endpoints for Patroni (uses TLS)
+etcd_endpoints: "{% for host in groups['etcd_cluster'] %}{{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}:{{ etcd_client_port }}{% if not loop.last %},{% endif %}{% endfor %}"
+
+# etcd endpoints with protocol for etcdctl commands
+etcd_endpoints_url: "{% for host in groups['etcd_cluster'] %}https://{{ hostvars[host]['private_ip'] | default(hostvars[host]['ansible_host']) }}:{{ etcd_client_port }}{% if not loop.last %},{% endif %}{% endfor %}"
+
+# ===========================================
+# PATRONI SETTINGS
+# ===========================================
+
+patroni_scope: "{{ cluster_name }}"
+patroni_namespace: "/service"
+patroni_restapi_port: 8008
+
+# Patroni REST API TLS (required for production)
+patroni_tls_enabled: true
+patroni_tls_cert_path: /etc/patroni/ssl
+
+# Watchdog settings
+# Options: off, automatic, required
+# 'automatic' provides faster fencing but requires softdog kernel module
+# See: https://patroni.readthedocs.io/en/latest/watchdog.html
+patroni_watchdog_mode: "off"
+
+# ===========================================
+# HAPROXY SETTINGS
+# ===========================================
+
+haproxy_stats_port: 7000
+
+# Use standard PostgreSQL port (5432) for primary to enable drop-in replacement
+haproxy_primary_port: 5432
+haproxy_replica_port: 5433
+
+# Health check endpoint for external load balancers
+haproxy_health_check_port: 8080
+haproxy_health_check_path: "/health"
+
+# ===========================================
+# PGBOUNCER SETTINGS (Connection Pooling)
+# ===========================================
+
+pgbouncer_enabled: true
+pgbouncer_port: 6432
+pgbouncer_admin_users: "postgres"
+pgbouncer_stats_users: "postgres"
+pgbouncer_auth_type: "scram-sha-256"
+pgbouncer_pool_mode: "transaction"           # transaction, session, or statement
+pgbouncer_max_client_conn: 1000
+pgbouncer_default_pool_size: 20
+pgbouncer_min_pool_size: 5
+pgbouncer_reserve_pool_size: 5
+pgbouncer_reserve_pool_timeout: 3
+pgbouncer_max_db_connections: 50
+pgbouncer_log_connections: 0
+pgbouncer_log_disconnections: 0
+
+# ===========================================
+# PGBACKREST SETTINGS
+# ===========================================
+
+pgbackrest_enabled: true
+pgbackrest_repo_path: "/var/lib/pgbackrest"
+pgbackrest_log_path: "/var/log/pgbackrest"
+pgbackrest_stanza: "{{ cluster_name }}"
+pgbackrest_retention_full: 2
+pgbackrest_retention_diff: 7
+pgbackrest_repo_host: "backup1"
+pgbackrest_user: "postgres"
+pgbackrest_group: "postgres"
+
+# pgBackRest protocol: 'ssh' (recommended) or 'tls'
+# SSH is simpler to configure and debug; TLS requires running server processes
+pgbackrest_protocol: "ssh"
+
+# TLS settings (only used when pgbackrest_protocol is 'tls')
+pgbackrest_tls_port: 8432
+pgbackrest_tls_enabled: "{{ pgbackrest_protocol == 'tls' }}"
+pgbackrest_tls_cert_path: /etc/pgbackrest/ssl
+
+# Compression settings
+pgbackrest_compress_type: "lz4"
+pgbackrest_compress_level: 6
+pgbackrest_process_max: 2
+
+# Cloud backup repository (S3/GCS/Azure) - Optional but recommended
+# Set to true and configure cloud credentials via environment variables
+# See .env.example for AWS_S3_*, GCS_*, or AZURE_STORAGE_* variables
+pgbackrest_cloud_enabled: "{{ (lookup('env', 'AWS_S3_BUCKET') | default('', true) != '') or (lookup('env', 'GCS_BUCKET') | default('', true) != '') or (lookup('env', 'AZURE_STORAGE_CONTAINER') | default('', true) != '') }}"
+
+# Cloud credentials are loaded from environment in credentials.yml:
+#   AWS S3: AWS_S3_BUCKET, AWS_S3_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+#   GCS: GCS_BUCKET, GCS_KEY_FILE
+#   Azure: AZURE_STORAGE_CONTAINER, AZURE_STORAGE_ACCOUNT, AZURE_STORAGE_KEY
+
+# ===========================================
+# RESOURCE LIMITS
+# ===========================================
+# Prevent runaway processes from affecting the entire system
+
+# PostgreSQL/Patroni memory limit (adjust based on available RAM)
+patroni_memory_limit: "8G"                   # CHANGE_ME: ~70% of available RAM
+patroni_memory_high: "7G"                    # Soft limit, triggers memory pressure
+
+# etcd resource limits
+etcd_memory_limit: "2G"
+etcd_cpu_quota: "200%"                       # 2 CPU cores max
+
+# PgBouncer resource limits
+pgbouncer_memory_limit: "512M"
+
+# ===========================================
+# PMM (PERCONA MONITORING AND MANAGEMENT)
+# ===========================================
+
+# Master switch for PMM monitoring
+pmm_enabled: true
+
+# PMM Server address (auto-detected from monitoring_servers inventory group)
+# Override with explicit address if using external PMM server
+pmm_server_address: "{{ hostvars[groups['monitoring_servers'][0]]['private_ip'] | default(hostvars[groups['monitoring_servers'][0]]['ansible_host']) if groups['monitoring_servers'] | default([]) | length > 0 else '' }}"
+
+# PMM Server ports
+pmm_server_https_port: 443
+pmm_server_http_port: 80
+
+# PMM Server Docker settings
+pmm_server_docker_image: "percona/pmm-server:3"
+pmm_server_container_name: "pmm-server"
+pmm_server_data_volume: "pmm-data"
+
+# PMM Server resource limits
+pmm_server_memory_limit: "4g"
+pmm_server_cpu_limit: "2"
+
+# PMM monitoring database user
+pmm_postgres_user: "pmm"
+
+# PostgreSQL extension for query metrics
+# Options: pg_stat_monitor (Percona enhanced), pg_stat_statements (standard)
+pmm_postgres_extension: "pg_stat_monitor"
+
+# TLS verification for PMM client to server communication
+# Set to false and configure certificates for production
+pmm_tls_skip_verify: true
+
+# HAProxy Prometheus metrics endpoint (required for HAProxy monitoring)
+haproxy_prometheus_enabled: "{{ pmm_enabled | default(false) }}"
+haproxy_prometheus_port: 8404
+
+# ===========================================
+# COMMON PACKAGES
+# ===========================================
+
+packages_common:
+  - python3
+  - python3-pip
+  - gnupg2
+  - curl
+  - wget
+  - vim
+  - net-tools
+  - jq
+
+# Percona repository
+percona_release_url_deb: "https://repo.percona.com/apt/percona-release_latest.generic_all.deb"
+percona_release_url_rpm: "https://repo.percona.com/yum/percona-release-latest.noarch.rpm"

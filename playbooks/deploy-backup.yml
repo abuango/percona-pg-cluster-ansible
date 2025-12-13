@@ -1,0 +1,35 @@
+---
+# Deploy pgBackRest backup infrastructure
+# Run with: ansible-playbook -i inventory/hosts.yml playbooks/deploy-backup.yml
+
+- name: Apply common configuration
+  hosts: postgres_cluster:backup_servers
+  become: yes
+  roles:
+    - common
+
+- name: Deploy pgBackRest
+  hosts: postgres_cluster:backup_servers
+  become: yes
+  roles:
+    - pgbackrest
+
+- name: Initialize pgBackRest stanza
+  hosts: backup_servers[0]
+  become: yes
+  become_user: postgres
+  tasks:
+    - name: Create pgBackRest stanza
+      command: pgbackrest --stanza={{ pgbackrest_stanza }} stanza-create
+      register: stanza_result
+      changed_when: "'already exists' not in stanza_result.stderr"
+      failed_when: stanza_result.rc != 0 and 'already exists' not in stanza_result.stderr
+
+    - name: Verify stanza
+      command: pgbackrest --stanza={{ pgbackrest_stanza }} check
+      register: stanza_check
+      changed_when: false
+
+    - name: Display stanza check result
+      debug:
+        var: stanza_check.stdout_lines

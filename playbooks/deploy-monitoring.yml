@@ -1,0 +1,145 @@
+---
+# Deploy PMM (Percona Monitoring and Management)
+# ==============================================
+#
+# This playbook deploys PMM Server and PMM Clients for comprehensive
+# monitoring of the PostgreSQL HA cluster.
+#
+# Prerequisites:
+#   1. Set pmm_enabled: true in group_vars/all/main.yml
+#   2. Add monitoring server(s) to inventory/hosts.yml under monitoring_servers
+#   3. Set environment variables: PMM_ADMIN_PASSWORD, PMM_POSTGRES_PASSWORD
+#
+# Usage:
+#   ansible-playbook -i inventory/hosts.yml playbooks/deploy-monitoring.yml
+#
+# Tags:
+#   - common: Base OS configuration on monitoring servers
+#   - pmm_server: PMM Server deployment (Docker)
+#   - haproxy: HAProxy Prometheus endpoint update
+#   - pmm_user: PostgreSQL PMM user and extension setup
+#   - pmm_client: PMM Client installation and configuration
+
+- name: Verify PMM is enabled
+  hosts: localhost
+  gather_facts: no
+  tasks:
+    - name: Check PMM is enabled in configuration
+      assert:
+        that: pmm_enabled | default(false) | bool
+        fail_msg: |
+          PMM monitoring is not enabled.
+          Set 'pmm_enabled: true' in group_vars/all/main.yml
+        success_msg: "PMM monitoring is enabled"
+
+    - name: Check monitoring_servers group exists
+      assert:
+        that: groups['monitoring_servers'] | default([]) | length > 0
+        fail_msg: |
+          No monitoring servers defined in inventory.
+          Add servers to 'monitoring_servers' group in inventory/hosts.yml
+        success_msg: "Monitoring servers found: {{ groups['monitoring_servers'] | join(', ') }}"
+
+# Deploy common configuration to monitoring servers
+- name: Apply common configuration to monitoring servers
+  hosts: monitoring_servers
+  become: yes
+  roles:
+    - common
+  tags:
+    - common
+
+# Deploy PMM Server
+- name: Deploy PMM Server
+  hosts: monitoring_servers
+  become: yes
+  roles:
+    - pmm_server
+  tags:
+    - pmm_server
+
+# Update HAProxy with Prometheus metrics endpoint
+- name: Update HAProxy configuration for Prometheus metrics
+  hosts: haproxy_nodes
+  become: yes
+  vars_files:
+    - "{{ playbook_dir }}/../roles/haproxy/defaults/main.yml"
+  tasks:
+    - name: Reconfigure HAProxy with Prometheus endpoint
+      template:
+        src: "{{ playbook_dir }}/../roles/haproxy/templates/haproxy.cfg.j2"
+        dest: "{{ haproxy_config_file }}"
+        owner: root
+        group: root
+        mode: '0644'
+        validate: '/usr/sbin/haproxy -c -f %s'
+      notify: restart haproxy
+      when: haproxy_prometheus_enabled | default(false)
+
+  handlers:
+    - name: restart haproxy
+      systemd:
+        name: haproxy
+        state: restarted
+  tags:
+    - haproxy
+
+# Setup PMM database user on PostgreSQL leader
+- name: Setup PMM database user on PostgreSQL cluster
+  hosts: postgres_cluster[0]
+  become: yes
+  tasks:
+    - name: Include PMM user setup tasks
+      include_role:
+        name: patroni
+        tasks_from: pmm-user.yml
+  tags:
+    - pmm_user
+
+# Deploy PMM Clients on all nodes
+- name: Deploy PMM Client on all cluster nodes
+  hosts: etcd_cluster:postgres_cluster:haproxy_nodes:backup_servers
+  become: yes
+  roles:
+    - pmm_client
+  tags:
+    - pmm_client
+
+# Display deployment summary
+- name: Display PMM deployment summary
+  hosts: monitoring_servers[0]
+  become: no
+  gather_facts: no
+  tasks:
+    - name: Display access information
+      debug:
+        msg: |
+          ============================================================
+          PMM Deployment Complete!
+          ============================================================
+
+          PMM Server Access:
+            URL: https://{{ ansible_host }}:{{ pmm_server_https_port }}
+            Username: admin
+
+          Monitored Services:
+          {% for host in groups['postgres_cluster'] %}
+            - {{ host }}: PostgreSQL + Linux metrics
+          {% endfor %}
+          {% for host in groups['haproxy_nodes'] %}
+            - {{ host }}: HAProxy + Linux metrics
+          {% endfor %}
+          {% for host in groups['etcd_cluster'] %}
+            - {{ host }}: Linux metrics
+          {% endfor %}
+          {% for host in groups['backup_servers'] %}
+            - {{ host }}: Linux metrics
+          {% endfor %}
+
+          Quick Commands:
+            Check services: pmm-admin list
+            Check status: pmm-admin status
+
+          ============================================================
+  tags:
+    - summary

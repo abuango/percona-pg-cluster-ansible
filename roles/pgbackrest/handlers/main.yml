@@ -1,0 +1,11 @@
+---
+- name: reload systemd
+  systemd:
+    daemon_reload: yes
+
+- name: restart pgbackrest
+  systemd:
+    name: pgbackrest
+    state: restarted
+  when: inventory_hostname in groups['backup_servers']
+  ignore_errors: yes

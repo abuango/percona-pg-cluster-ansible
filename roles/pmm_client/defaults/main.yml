@@ -1,0 +1,14 @@
+---
+# PMM Client Role Defaults
+# ========================
+
+# PMM agent configuration
+pmm_agent_config_path: /usr/local/percona/pmm2/config
+pmm_agent_log_level: warn
+
+# Metrics export settings
+pmm_metrics_mode: push
+pmm_listen_port: 42000
+
+# Service auto-discovery
+pmm_auto_discovery_limit: 10

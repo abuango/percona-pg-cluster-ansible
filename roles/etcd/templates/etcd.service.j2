@@ -1,0 +1,28 @@
+[Unit]
+Description=etcd - highly-available key value store
+Documentation=https://etcd.io/docs/
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User={{ etcd_user }}
+Group={{ etcd_group }}
+ExecStart=/usr/bin/etcd --config-file={{ etcd_config_dir }}/etcd.conf.yaml
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+LimitNPROC=65536
+
+# Resource limits
+MemoryLimit={{ etcd_memory_limit | default('2G') }}
+CPUQuota={{ etcd_cpu_quota | default('200%') }}
+
+# Security hardening
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

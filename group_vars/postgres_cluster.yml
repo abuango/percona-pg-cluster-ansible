@@ -1,0 +1,70 @@
+---
+# PostgreSQL cluster specific variables
+
+# Patroni DCS (Distributed Configuration Store) settings
+patroni_dcs:
+  ttl: 30
+  loop_wait: 10
+  retry_timeout: 10
+  maximum_lag_on_failover: 1048576        # 1MB - max replication lag for automatic failover
+  master_start_timeout: 300
+  synchronous_mode: false                  # Set to true for zero data loss (impacts performance)
+  synchronous_mode_strict: false           # Require sync standby for writes (use with synchronous_mode)
+  postgresql:
+    use_pg_rewind: true
+    use_slots: true
+    parameters:
+      # Connection settings
+      max_connections: 200
+      superuser_reserved_connections: 5
+
+      # Replication settings
+      wal_level: replica
+      hot_standby: "on"
+      max_wal_senders: 10
+      max_replication_slots: 10
+      wal_keep_size: "1GB"
+
+      # WAL archiving - critical for PITR
+      archive_mode: "on"
+      archive_timeout: 60                  # Archive every 60 seconds minimum (was 1800)
+
+      # Checkpoints
+      checkpoint_timeout: "15min"
+      checkpoint_completion_target: 0.9
+
+      # Memory (adjust based on available RAM)
+      shared_buffers: "2GB"                # ~25% of RAM
+      effective_cache_size: "6GB"          # ~75% of RAM
+      work_mem: "64MB"
+      maintenance_work_mem: "512MB"
+
+      # Logging - production grade
+      logging_collector: "on"
+      log_directory: "pg_log"
+      log_filename: "postgresql-%Y-%m-%d.log"
+      log_truncate_on_rotation: "off"      # Keep full logs
+      log_rotation_age: "1d"
+      log_rotation_size: "100MB"
+      log_min_duration_statement: 1000     # Log queries > 1 second
+      log_checkpoints: "on"
+      log_connections: "on"
+      log_disconnections: "on"
+      log_lock_waits: "on"
+      log_temp_files: 0                    # Log all temp files
+      log_line_prefix: "%t [%p]: [%l-1] user=%u,db=%d,app=%a,client=%h "
+      log_statement: "ddl"
+
+      # Statement timeout (prevent runaway queries)
+      statement_timeout: "3600000"         # 1 hour max
+      idle_in_transaction_session_timeout: "300000"  # 5 minutes
+
+      # Performance
+      random_page_cost: 1.1                # Assuming SSD storage
+      effective_io_concurrency: 200        # For SSD
+
+      # Vacuum settings
+      autovacuum_max_workers: 3
+      autovacuum_naptime: "1min"
+      autovacuum_vacuum_threshold: 50
+      autovacuum_analyze_threshold: 50

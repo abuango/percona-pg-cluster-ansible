@@ -1,0 +1,63 @@
+---
+# Deploy PostgreSQL/Patroni cluster with dedicated etcd
+# Run with: ansible-playbook -i inventory/hosts.yml playbooks/deploy-postgres.yml
+
+- name: Apply common configuration to etcd nodes
+  hosts: etcd_cluster
+  become: yes
+  roles:
+    - common
+
+- name: Apply common configuration to PostgreSQL nodes
+  hosts: postgres_cluster
+  become: yes
+  roles:
+    - common
+
+- name: Deploy etcd cluster
+  hosts: etcd_cluster
+  become: yes
+  # NOTE: No serial - etcd nodes must start together for cluster bootstrap
+  roles:
+    - etcd
+
+- name: Install pgBackRest on PostgreSQL nodes (if enabled)
+  hosts: postgres_cluster
+  become: yes
+  tasks:
+    - name: Install pgBackRest package (Debian/Ubuntu)
+      apt:
+        name: percona-pgbackrest
+        state: present
+      when:
+        - pgbackrest_enabled | default(false)
+        - ansible_os_family == "Debian"
+
+    - name: Install pgBackRest package (RHEL)
+      yum:
+        name: percona-pgbackrest
+        state: present
+      when:
+        - pgbackrest_enabled | default(false)
+        - ansible_os_family == "RedHat"
+
+- name: Deploy Patroni/PostgreSQL cluster
+  hosts: postgres_cluster
+  become: yes
+  serial: 1
+  roles:
+    - patroni
+
+- name: Validate PostgreSQL cluster
+  hosts: postgres_cluster[0]
+  become: yes
+  tasks:
+    - name: Check Patroni cluster status
+      command: patronictl -c /etc/patroni/patroni.yml list
+      become_user: postgres
+      register: cluster_status
+      changed_when: false
+
+    - name: Display cluster status
+      debug:
+        var: cluster_status.stdout_lines
