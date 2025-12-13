@@ -3,6 +3,11 @@
 .env.*
 !.env.example
 
+# Local customizations (user-specific, never committed)
+local/*
+!local/README.md
+!local/*.example
+
 # Ansible
 *.retry
 .ansible/

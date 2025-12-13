@@ -1,0 +1,67 @@
+---
+# Local Inventory Configuration
+# =============================
+# Copy this file to inventory.yml and fill in your actual server IPs
+# This file will be ignored by git
+
+all:
+  children:
+    etcd_cluster:
+      hosts:
+        etcd1:
+          ansible_host: 10.0.1.10          # Your etcd1 IP
+          private_ip: 10.0.1.10            # Private IP for cluster
+          etcd_name: etcd1
+        etcd2:
+          ansible_host: 10.0.1.11          # Your etcd2 IP
+          private_ip: 10.0.1.11
+          etcd_name: etcd2
+        etcd3:
+          ansible_host: 10.0.1.12          # Your etcd3 IP
+          private_ip: 10.0.1.12
+          etcd_name: etcd3
+
+    postgres_cluster:
+      hosts:
+        pg1:
+          ansible_host: 10.0.1.20          # Your pg1 IP
+          private_ip: 10.0.1.20
+          patroni_name: pg1
+        pg2:
+          ansible_host: 10.0.1.21          # Your pg2 IP
+          private_ip: 10.0.1.21
+          patroni_name: pg2
+        pg3:
+          ansible_host: 10.0.1.22          # Your pg3 IP
+          private_ip: 10.0.1.22
+          patroni_name: pg3
+
+    haproxy_nodes:
+      hosts:
+        haproxy1:
+          ansible_host: 10.0.1.30          # Your haproxy1 IP
+          private_ip: 10.0.1.30
+          keepalived_priority: 110
+          keepalived_state: MASTER
+        haproxy2:
+          ansible_host: 10.0.1.31          # Your haproxy2 IP
+          private_ip: 10.0.1.31
+          keepalived_priority: 105
+          keepalived_state: BACKUP
+
+    backup_servers:
+      hosts:
+        backup1:
+          ansible_host: 10.0.1.40          # Your backup server IP
+          private_ip: 10.0.1.40
+
+    # Uncomment if using PMM monitoring
+    # monitoring_servers:
+    #   hosts:
+    #     monitoring1:
+    #       ansible_host: 10.0.1.50        # Your PMM server IP
+    #       private_ip: 10.0.1.50
+
+  vars:
+    ansible_user: root
+    ansible_python_interpreter: /usr/bin/python3

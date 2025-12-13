@@ -185,7 +185,16 @@ You should see all green checkmarks. If any are missing, edit `.env` and re-sour
 
 ## Configure Inventory
 
-Edit `inventory/hosts.yml` with your server IP addresses:
+Use the `local/` directory for your deployment-specific configuration (git-ignored for security):
+
+```bash
+# Set up local customizations
+cp local/inventory.yml.example local/inventory.yml
+cp local/vars.yml.example local/vars.yml
+mv .env local/.env  # Move credentials to local directory
+```
+
+Edit `local/inventory.yml` with your server IP addresses:
 
 ```yaml
 ---
@@ -264,22 +273,34 @@ app_subnets:
 
 ## Deploy the Cluster
 
-### 1. Test Connectivity
+### 1. Load Credentials
+
+```bash
+set -a; source local/.env; set +a
+```
+
+### 2. Test Connectivity
 
 Verify Ansible can reach all servers:
 
 ```bash
-ansible -i inventory/hosts.yml all -m ping
+ansible -i local/inventory.yml all -m ping
 ```
 
 All servers should return `SUCCESS`.
 
-### 2. Deploy Everything
+### 3. Deploy Everything
 
 Run the full deployment:
 
 ```bash
-ansible-playbook -i inventory/hosts.yml playbooks/site.yml
+ansible-playbook -i local/inventory.yml playbooks/site.yml
+```
+
+Or with custom variable overrides:
+
+```bash
+ansible-playbook -i local/inventory.yml playbooks/site.yml -e @local/vars.yml
 ```
 
 This will take 15-30 minutes and will:
@@ -299,10 +320,10 @@ If the playbook fails:
 3. **Run specific tags** to fix one component:
    ```bash
    # Re-run just etcd
-   ansible-playbook -i inventory/hosts.yml playbooks/site.yml --tags etcd
+   ansible-playbook -i local/inventory.yml playbooks/site.yml --tags etcd
 
    # Re-run just PostgreSQL/Patroni
-   ansible-playbook -i inventory/hosts.yml playbooks/site.yml --tags patroni
+   ansible-playbook -i local/inventory.yml playbooks/site.yml --tags patroni
    ```
 
 ---
@@ -393,7 +414,7 @@ postgresql://username:password@<haproxy-ip>:5433/database
 ### Create an Application User
 
 ```bash
-ansible-playbook -i inventory/hosts.yml playbooks/create-user.yml \
+ansible-playbook -i local/inventory.yml playbooks/create-user.yml \
   -e "username=myapp" \
   -e "password=secure_password_here" \
   -e "database=myapp_db"
@@ -425,7 +446,7 @@ PMM (Percona Monitoring and Management) provides comprehensive monitoring with p
 
 ### 1. Add Monitoring Server to Inventory
 
-Edit `inventory/hosts.yml`:
+Edit `local/inventory.yml`:
 
 ```yaml
     # Add after backup_servers section
@@ -460,7 +481,7 @@ pmm_enabled: true
 
 ```bash
 # Deploy PMM Server and all clients
-ansible-playbook -i inventory/hosts.yml playbooks/deploy-monitoring.yml
+ansible-playbook -i local/inventory.yml playbooks/deploy-monitoring.yml
 ```
 
 ### 5. Access PMM
@@ -482,17 +503,17 @@ PMM will monitor:
 
 **Run a backup:**
 ```bash
-ansible-playbook -i inventory/hosts.yml playbooks/backup.yml
+ansible-playbook -i local/inventory.yml playbooks/backup.yml
 ```
 
 **Planned failover:**
 ```bash
-ansible-playbook -i inventory/hosts.yml playbooks/switchover.yml -e target_node=pg2
+ansible-playbook -i local/inventory.yml playbooks/switchover.yml -e target_node=pg2
 ```
 
 **Check cluster health:**
 ```bash
-ansible-playbook -i inventory/hosts.yml playbooks/cluster-status.yml
+ansible-playbook -i local/inventory.yml playbooks/cluster-status.yml
 ```
 
 ### Documentation

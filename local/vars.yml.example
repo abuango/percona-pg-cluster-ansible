@@ -1,0 +1,91 @@
+---
+# Local Variable Overrides
+# ========================
+# Copy this file to vars.yml and customize as needed
+# Use with: ansible-playbook ... -e @local/vars.yml
+
+# Cluster name (useful if running multiple clusters)
+# cluster_name: "my_postgres_cluster"
+
+# PostgreSQL version (default: 18)
+# postgresql_version: 17
+
+# ===========================================
+# NETWORK CONFIGURATION
+# ===========================================
+
+# Load balancing mode
+# use_keepalived: true
+
+# Virtual IP settings (when use_keepalived is true)
+# virtual_ip: "192.168.1.100"
+# virtual_ip_cidr: 24
+# virtual_ip_interface: eth0
+
+# External load balancer (when use_keepalived is false)
+# external_lb_address: "postgres-lb.example.com"
+
+# Application subnets allowed to connect
+# app_subnets:
+#   - "10.0.0.0/8"
+#   - "192.168.0.0/16"
+
+# ===========================================
+# POSTGRESQL TUNING
+# ===========================================
+
+# Memory settings (adjust for your hardware)
+# shared_buffers: "4GB"
+# effective_cache_size: "12GB"
+# work_mem: "64MB"
+# maintenance_work_mem: "512MB"
+
+# Connection limits
+# max_connections: 200
+
+# ===========================================
+# CONNECTION POOLING
+# ===========================================
+
+# Enable PgBouncer
+# pgbouncer_enabled: true
+# pgbouncer_pool_mode: "transaction"
+# pgbouncer_max_client_conn: 1000
+# pgbouncer_default_pool_size: 20
+
+# ===========================================
+# BACKUP CONFIGURATION
+# ===========================================
+
+# Backup retention
+# pgbackrest_retention_full: 4
+# pgbackrest_retention_diff: 7
+
+# Cloud backup (S3)
+# pgbackrest_cloud_enabled: true
+# pgbackrest_s3_bucket: "my-postgres-backups"
+# pgbackrest_s3_region: "us-east-1"
+
+# Cloud backup (GCS)
+# pgbackrest_gcs_bucket: "my-postgres-backups"
+
+# Cloud backup (Azure)
+# pgbackrest_azure_container: "postgres-backups"
+
+# ===========================================
+# MONITORING (PMM)
+# ===========================================
+
+# Enable PMM monitoring
+# pmm_enabled: true
+# pmm_postgres_extension: "pg_stat_monitor"
+
+# ===========================================
+# REPLICATION
+# ===========================================
+
+# Synchronous replication (for zero data loss)
+# patroni_dcs:
+#   synchronous_mode: true
+#   synchronous_mode_strict: true
+#   synchronous_node_count: 1

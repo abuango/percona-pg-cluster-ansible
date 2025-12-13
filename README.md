@@ -465,7 +465,11 @@ pg-cluster/
 ├── ansible.cfg               # Ansible configuration
 ├── requirements.yml          # Ansible Galaxy dependencies
 ├── inventory/
-│   └── hosts.yml            # Server inventory
+│   └── hosts.yml            # Server inventory template
+├── local/                    # Local overrides (git-ignored)
+│   ├── inventory.yml        # Your actual inventory
+│   ├── vars.yml             # Your variable overrides
+│   └── .env                 # Your credentials
 ├── group_vars/
 │   ├── all/
 │   │   ├── main.yml         # Global configuration
@@ -495,11 +499,40 @@ pg-cluster/
 │   ├── create-user.yml      # Quick user creation
 │   └── delete-user.yml      # User deletion
 └── docs/
+    ├── GETTING_STARTED.md   # Step-by-step guide
     ├── TECHNOLOGY_PRIMER.md # Deep dive into components
     ├── SECRETS_MANAGEMENT.md
     ├── REFERENCE_SETUPS.md
     └── TROUBLESHOOTING.md
 ```
+
+### Local Customizations
+
+For deployment-specific configurations that should never be committed to git, use the `local/` directory:
+
+```bash
+# Set up local customizations
+cp local/inventory.yml.example local/inventory.yml
+cp local/vars.yml.example local/vars.yml
+cp .env.example local/.env
+
+# Edit with your actual values
+vim local/inventory.yml   # Your server IPs
+vim local/vars.yml        # Your configuration overrides
+vim local/.env            # Your credentials
+```
+
+Then deploy using local files:
+
+```bash
+# Load credentials
+set -a; source local/.env; set +a
+
+# Deploy using local inventory and variables
+ansible-playbook -i local/inventory.yml playbooks/site.yml -e @local/vars.yml
+```
+
+All files in `local/` (except examples) are git-ignored, so your customizations stay private.
 
 ### Connection Reference
 
