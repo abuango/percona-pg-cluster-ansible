@@ -1,11 +1,26 @@
 ---
 # PostgreSQL User Management Tasks
 
-- name: Install psycopg2 for Ansible PostgreSQL modules
+- name: Gather facts from delegated host
+  setup:
+    gather_subset: min
+  delegate_to: "{{ pg_host }}"
+  delegate_facts: true
+  run_once: true
+
+- name: Install psycopg2 for Ansible PostgreSQL modules (Debian)
   apt:
     name: python3-psycopg2
     state: present
-  when: ansible_os_family == "Debian"
+  when: hostvars[pg_host]['ansible_os_family'] == "Debian"
+  delegate_to: "{{ pg_host }}"
+  run_once: true
+
+- name: Install psycopg2 for Ansible PostgreSQL modules (RedHat)
+  yum:
+    name: python3-psycopg2
+    state: present
+  when: hostvars[pg_host]['ansible_os_family'] == "RedHat"
   delegate_to: "{{ pg_host }}"
   run_once: true
 
